@@ -102,7 +102,7 @@ void Quad::step(Sticks s) {
     // Provisional 5-inch X frame. Keep the controller independent of the
     // force calculation so logged commands can replace the native mixer.
     constexpr Vec inertia{.003,.0034,.0054};
-    constexpr double arm=.082, yawArm=.016;
+    constexpr double yawArm=.016;
     const Vec local=attitude.inverse(velocity);
     const Vec down=attitude.inverse({0,0,1});
     Vec target{s.roll*10.,s.pitch*10.,s.yaw*6.};
@@ -116,6 +116,7 @@ void Quad::step(Sticks s) {
         target.z=s.yaw*1.65;
         const auto climb=(throttle-.5)*7.;
         throttle=hover*(1.+.40*(climb+velocity.z))/std::max(.65,down.z);
+        if (grounded && climb<=0) throttle=0;
     }
     const Vec error=target-rates;
     const double roll=inertia.x*45*error.x/(4*arm);
@@ -132,15 +133,16 @@ void Quad::step(Sticks s) {
     const double base=std::max(-*minimum*scale,std::min(limit-*maximum*scale,
                                    throttle*(s.assist ? peakThrust : limit)));
     collective=base/limit;
-    double f[4]{}, thrust=0;
+    Rotors f{};
     for (int i=0;i<4;++i) {
         const double command=std::sqrt(clamp((base+mix[i]*scale)/peakThrust,0.,1.));
         auto& speed=motors[i];
         const double tau=command>speed ? .026 : .018;
         speed+=(command-speed)*(1.-std::exp(-dt/tau));
         f[i]=peakThrust*square(speed);
-        thrust+=f[i];
     }
+    airflow(f);
+    const double thrust=f[0]+f[1]+f[2]+f[3];
     Vec torque{arm*(-f[0]-f[1]+f[2]+f[3]),arm*(f[0]-f[1]-f[2]+f[3]),
                yawArm*(f[0]-f[1]+f[2]-f[3])};
     torque=torque-rates.cross({rates.x*inertia.x,rates.y*inertia.y,rates.z*inertia.z});

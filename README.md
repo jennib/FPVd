@@ -25,11 +25,27 @@ leaves you free to fly. **R** puts you back on the launch pad.
 | [ / ] and - / + | Adjust camera tilt and horizontal field of view |
 | F1 / F3 | Pause for help / toggle live inputs, rates, motors and scheduling |
 | F5 | Pause and save up to 60 seconds of telemetry, including after a crash |
+| G / P | At the start screen, toggle ground effect / propwash independently |
+| F6 | At the start screen, fly a three-second automated drop and recovery |
 | Esc | Exit |
 
 Trainer commands velocity and actively brakes. Acro commands body rates,
 with no automatic leveling or altitude hold. Start Acro at zero throttle.
 The native mixer can raise collective to maintain attitude control.
+
+### Compare airflow effects
+
+Press **F6** before starting. A scripted pilot begins 12 m above the field
+with slight forward drift, drops throttle and recovers. Your sticks are
+ignored during this test. Compare final clearance and peak loss at any
+one rotor. Save with **F5**, then press **R**, **P**, **F6** to repeat
+with identical commands and the opposite propwash setting. Reset preserves
+the two toggles and clears the wake. F3 shows four lift gains and wake
+losses in motor order. F5 logs these as fractions, so 0.02 means 2%.
+
+For partial ground effect, the automated test places the quad over each
+edge of the same raised slab and checks that the direction of roll reverses.
+Run `build\Release\airflow_tests.exe` for the numerical comparisons.
 
 ### Radio
 
@@ -70,11 +86,23 @@ torque mixing, directional drag and a simplified battery voltage drop.
 Obstacles use swept sphere versus box contact. Hard contact ends flight.
 The painted landing pad and distant mountain backdrop are visual features.
 
+Ground effect increases thrust near horizontal surfaces under individual
+rotors. It fades with height, tilt and lateral speed. See the [experimental
+study of partial ground effect](https://onlinelibrary.wiley.com/doi/10.1155/2017/1823056)
+for the phenomenon. Our coefficients are estimates for the prototype.
+
+The experimental CPU wake stores 30 slices of rotor positions, directions
+and estimated induced speeds at 10 ms intervals. It moves and spreads each
+slice in world space. Reentry reduces thrust independently at each rotor.
+The correction is capped at 22% and does not model turbulent breakdown,
+vortex ring state or interaction between the wake and obstacles. There is
+no added camera shake. These are model comparisons, not calibrated results.
+
 Mass, drag, thrust, inertia and controller parameters are estimates.
-Betaflight does not drive flight yet. Propwash, ground effect, wind,
-individual prop strikes, motor audio, geographic scenery and VR remain
-future work. Display updates use vertical sync. The desktop prototype
-does not establish the final simulator's latency or frame rate.
+Betaflight does not drive flight yet. Wind, individual prop strikes,
+motor audio, geographic scenery and VR remain future work. Display updates
+use vertical sync. The desktop prototype does not establish the final
+simulator's latency or frame rate.
 
 ## Input Lab
 

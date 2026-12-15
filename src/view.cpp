@@ -225,7 +225,7 @@ struct View::Impl {
 };
 
 void View::Impl::hud(const Screen& s) {
-    const Quad& q=s.quad;
+    const FlightState& q=s.quad;
     const float k=std::min(width/1100.f,height/640.f);
     const float w=width/k,h=height/k,x=w/2,y=h/2;
     static constexpr unsigned navy=0x101f2c,white=0xffffff,mint=0x61f6cf,gold=0xffc36c;
@@ -246,7 +246,8 @@ void View::Impl::hud(const Screen& s) {
     rect(20,20,295,66);
     rect(20,20,25,66,mint,1);
     text(71,43,L"FPVd",white,2);
-    text(196,43,s.assist ? L"TRAINER   /   NATIVE" : L"ACRO   /   NATIVE",mint);
+    text(196,43,s.dropTest ? L"DROP TEST   /   AUTO" :
+        s.assist ? L"TRAINER   /   NATIVE" : L"ACRO   /   NATIVE",mint);
     rect(x-80,20,x+80,66);
     text(x,43,L"GATES    "+std::to_wstring(q.passed)+L"  /  5");
     rect(w-295,20,w-20,66);
@@ -268,7 +269,7 @@ void View::Impl::hud(const Screen& s) {
     swprintf_s(line,L"TILT  %d°     /     FOV  %d°     /     F1   HELP",s.tilt,s.fov);
     text(w-201,h-45,line);
     if (s.diagnostics && !s.help) {
-        rect(20,80,325,300);
+        rect(20,80,325,360);
         text(172,102,L"FLIGHT DATA     /     F5   SAVE",mint);
         const auto& u=s.sticks;
         swprintf_s(line,L"T %.2f     R %+.2f    P %+.2f    Y %+.2f",u.throttle,u.roll,u.pitch,u.yaw);
@@ -284,10 +285,18 @@ void View::Impl::hud(const Screen& s) {
         }
         swprintf_s(line,L"Steps late by 1 ms or more     %u",s.late);
         text(172,279,line,s.late ? gold : white,0);
+        auto airRow=[&](float yPos,const wchar_t* name,bool enabled,const Rotors& values) {
+            swprintf_s(line,L"%s     %.1f    %.1f    %.1f    %.1f %%",name,
+                100*values[0],100*values[1],100*values[2],100*values[3]);
+            text(172,yPos,enabled ? std::wstring(line) : std::wstring(name)+L"    OFF",
+                 enabled ? mint : gold,0);
+        };
+        airRow(308,L"Lift +",q.groundEffect,q.groundGain);
+        airRow(336,L"Wash -",q.propwash,q.wakeLoss);
     }
     if (!s.running || s.paused || q.crashed || s.help) {
-        const auto top=s.help ? y-148 : h-225;
-        const auto bottom=s.help ? y+148 : h-93;
+        const auto top=s.help ? y-168 : h-256;
+        const auto bottom=s.help ? y+168 : h-93;
         rect(x-337,top,x+337,bottom,navy,.94f);
         rect(x-337,top,x-332,bottom,q.crashed ? gold : mint,1);
         if (s.help) {
@@ -299,8 +308,10 @@ void View::Impl::hud(const Screen& s) {
             text(x,top+200,L"[  ]   Camera tilt      -  +   Field of view      Esc   Exit");
             text(x,top+232,s.device,mint);
             text(x,top+265,L"F3   Diagnostics       F5   Pause and save the last 60 seconds",white,0);
+            text(x,top+302,L"Before starting      G   Ground effect      P   Propwash      F6   Drop test",mint,0);
         } else {
             text(x,top+29,q.crashed ? L"Contact   /   R to reset" :
+                s.dropTest && s.elapsed>=DropTest::durationMs ? L"Drop complete   /   R to reset" :
                 s.paused ? L"Paused   /   Space to resume" : L"South Field   /   Space to start",
                 q.crashed ? gold : white,2);
             text(x,top+69,s.notice.empty() ?
@@ -309,6 +320,10 @@ void View::Impl::hud(const Screen& s) {
                  L"W / S   Adjust throttle       A / D   Yaw       Arrows   Pitch and roll")
                  : s.notice,mint);
             text(x,top+102,L"R   Reset        M   Mode        Tab   Device        F3   Data        F5   Save",white,0);
+            text(x,top+134,std::wstring(s.running ? L"" : L"G   ")+L"Ground effect  "+
+                (q.groundEffect ? L"ON" : L"OFF")+(s.running ? L"       " : L"       P   ")+
+                L"Propwash  "+(q.propwash ? L"ON" : L"OFF")+
+                (s.running ? L"" : L"       F6   Drop test"),gold,0);
         }
     } else if (q.passed==int(gates.size())) {
         rect(x-128,82,x+128,121);

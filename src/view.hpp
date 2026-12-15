@@ -6,8 +6,9 @@
 
 namespace fpvd {
 struct Screen {
-    Quad quad;
+    FlightState quad;
     bool running{}, paused{}, assist=true, help{}, radio{}, diagnostics{};
+    bool dropTest{};
     int tilt=0, fov=100, fps=0;
     unsigned elapsed{}, late{};
     Sticks sticks{};

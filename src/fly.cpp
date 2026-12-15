@@ -13,6 +13,7 @@ using namespace std::chrono;
 struct Session {
     std::mutex lock;
     Screen screen;
+    Quad model;
     std::array<bool,256> held{};
     std::vector<Radio> radios;
     Mapping mapping=defaultMapping;
@@ -20,10 +21,11 @@ struct Session {
     std::vector<BYTE> packet;
     bool received{};
     double manual{};
+    double peakLoss{};
     struct Record {
         unsigned ms,late;
         Sticks sticks;
-        Quad q;
+        FlightState q;
     };
     // Fixed storage keeps allocations and file I/O out of the simulation loop.
     std::vector<Record> history = std::vector<Record>(6000);
@@ -40,7 +42,8 @@ struct Session {
         out.precision(10);
         out<<"time_ms,late_steps,trainer,throttle,roll,pitch,yaw,x_m,y_m,height_m,"
              "vx,vy,vz_down,qw,qx,qy,qz,roll_rad_s,pitch_rad_s,yaw_rad_s,"
-             "volts,m1,m2,m3,m4,gates,crash\n";
+             "volts,m1,m2,m3,m4,gates,crash,ground_enabled,wake_enabled,"
+             "ground1,ground2,ground3,ground4,wake1,wake2,wake3,wake4,drop_test\n";
         for (auto i=records-std::min(records,history.size());i<records;++i) {
             const auto& [ms,late,s,q]=history[i%history.size()];
             auto vec=[&](Vec v){out<<','<<v.x<<','<<v.y<<','<<v.z;};
@@ -53,7 +56,10 @@ struct Session {
             vec(q.rates);
             out<<','<<q.voltage;
             for (auto m:q.motors) out<<','<<m;
-            out<<','<<q.passed<<','<<q.crashed<<'\n';
+            out<<','<<q.passed<<','<<q.crashed<<','<<q.groundEffect<<','<<q.propwash;
+            for (auto v:q.groundGain) out<<','<<v;
+            for (auto v:q.wakeLoss) out<<','<<v;
+            out<<','<<screen.dropTest<<'\n';
         }
         out.close();
         screen.notice=out ? L"Saved flights / flight-"+id+L".csv" : L"Cannot write flight log.";
@@ -63,9 +69,14 @@ struct Session {
         held={};
         manual=0;
         records=0;
+        peakLoss=0;
+        screen.dropTest=false;
         screen.running=screen.paused=screen.help=false;
         screen.notice.clear();
-        screen.quad={};
+        model={};
+        model.groundEffect=screen.quad.groundEffect;
+        model.propwash=screen.quad.propwash;
+        screen.quad=model;
         screen.elapsed=screen.late=0;
         screen.sticks={};
     }
@@ -116,7 +127,15 @@ struct Session {
         }
         if (key==VK_F1) { pause(); screen.help=!screen.help; return; }
         if (screen.help || screen.quad.crashed) return;
+        if (key==VK_F6 && !screen.running) {
+            reset();
+            DropTest::prepare(model);
+            screen.quad=model;
+            screen.dropTest=screen.diagnostics=screen.running=true;
+            return;
+        }
         if (key==VK_SPACE) {
+            if (screen.dropTest && screen.elapsed>=DropTest::durationMs) return;
             if (device>=0 && !screen.running &&
                 (!received || mapInput(radios[device].state,mapping).throttle>.08)) {
                 screen.notice=L"Move radio sticks and lower throttle. Check radio mapping in README.";
@@ -126,6 +145,8 @@ struct Session {
             else { screen.running=true; screen.paused=false; screen.notice.clear(); }
         }
         if (!screen.running) {
+            if (key=='G') screen.quad.groundEffect=model.groundEffect=!model.groundEffect;
+            if (key=='P') screen.quad.propwash=model.propwash=!model.propwash;
             if (key=='M' && !screen.radio) screen.assist=!screen.assist;
             if (key==VK_TAB) {
                 select(device+1<int(radios.size()) ? device+1 : -1);
@@ -152,9 +173,20 @@ struct Session {
                 (screen.assist ? 1. : .32)*input('D','A'),screen.assist};
     }
     void step() {
-        screen.sticks=controls();
-        screen.quad.step(screen.sticks);
+        screen.sticks=screen.dropTest ? DropTest::command(screen.elapsed) : controls();
+        model.step(screen.sticks);
+        screen.quad=model;
         ++screen.elapsed;
+        if (screen.dropTest) {
+            for (double loss:model.wakeLoss) peakLoss=std::max(peakLoss,loss);
+            if (screen.elapsed==DropTest::durationMs) {
+                pause();
+                wchar_t result[128];
+                swprintf_s(result,L"Peak wake loss   %.1f%%      /      Final height   %.2f m",
+                           100*peakLoss,-model.position.z-Quad::radius);
+                screen.notice=result;
+            }
+        }
         if (screen.elapsed%10==0 || screen.quad.crashed) {
             history[records%history.size()]={screen.elapsed,screen.late,screen.sticks,screen.quad};
             ++records;
@@ -265,6 +297,17 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
                 !app.screen.notice.starts_with(L"Saved")) return 6;
             app.press('R');
             if (app.screen.running || !app.screen.quad.grounded) return 4;
+            app.press('P');
+            app.press(VK_F6);
+            for (unsigned i=0;i<DropTest::durationMs;++i) app.step();
+            if (!app.screen.paused || app.peakLoss!=0) return 7;
+            app.press('R');
+            if (app.model.propwash || app.screen.dropTest) return 8;
+            app.press('P');
+            app.press(VK_F6);
+            for (unsigned i=0;i<DropTest::durationMs;++i) app.step();
+            view.draw(app.screen);
+            if (!app.screen.paused || app.peakLoss<=0 || app.model.crashed) return 9;
             return 0;
         }
         loadMapping(app);

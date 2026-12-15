@@ -43,20 +43,47 @@ using Mapping = std::array<int,4>; // one-based signed HID axis numbers
 inline constexpr Mapping defaultMapping{3,1,2,6};
 Sticks mapInput(const Axes& values, const Mapping& mapping);
 
-struct Quad {
+using Rotors = std::array<double,4>;
+struct FlightState {
     static constexpr double dt = 0.001;
     static constexpr double radius = 0.145;
+    static constexpr double propRadius = .0635;
+    static constexpr double arm = .082;
     static constexpr double mass = 0.72;
     static constexpr double gravity = 9.80665;
     static constexpr double peakThrust = 11.5; // per motor at full voltage
     static constexpr double hover = mass*gravity/(4*peakThrust);
     Vec position{0,0,-radius}, velocity{}, rates{};
     Attitude attitude;
-    std::array<double,4> motors{}; // normalized shaft speeds
+    Rotors motors{}; // normalized shaft speeds
+    Rotors groundGain{}, wakeLoss{}; // fractions of isolated rotor thrust
+    bool groundEffect=true, propwash=true;
     double voltage = 25.2;
     double collective{};
     int passed{};
     bool crashed{}, grounded = true;
+};
+
+// The wake belongs to the simulation only. Rendering and the telemetry ring
+// buffer copy FlightState, never this history.
+struct Quad : FlightState {
     void step(Sticks sticks);
+private:
+    struct Wake {
+        std::array<Vec,4> hubs{};
+        Vec direction{};
+        Rotors speed{};
+    };
+    static constexpr int emitEvery=10;
+    std::array<Wake,30> wakes{};
+    int nextWake{}, phase{}, active{};
+    void airflow(Rotors& thrust);
+};
+
+// Fixed initial conditions and commands for side-by-side wake comparisons.
+struct DropTest {
+    static constexpr unsigned durationMs=3000;
+    static void prepare(Quad& quad);
+    static Sticks command(unsigned ms);
 };
 }

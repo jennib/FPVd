@@ -23,6 +23,8 @@ leaves you free to fly. **R** puts you back on the launch pad.
 | H | Set approximate level hover throttle in keyboard Acro |
 | Tab | While on the start screen, cycle through USB controllers and keyboard |
 | [ / ] and - / + | Adjust camera tilt and horizontal field of view |
+| V | Mute or unmute the motors |
+| Page Up / Page Down | Unmute and adjust motor volume in 10% steps |
 | F1 / F3 | Pause for help / toggle live inputs, rates, motors and scheduling |
 | F5 | Pause and save up to 60 seconds of telemetry, including after a crash |
 | G / P | At the start screen, toggle ground effect / propwash independently |
@@ -35,6 +37,30 @@ leaves you free to fly. **R** puts you back on the launch pad.
 Trainer commands velocity and actively brakes. Acro commands body rates,
 with no automatic leveling or altitude hold. Start Acro at zero throttle.
 The native mixer can raise collective to maintain attitude control.
+
+### Motor sound
+
+Start with **F6** to hear the drop and recovery. Press **R**, **P**, **F6**
+to compare with propwash disabled. Each rotor drives its own tone from
+simulated shaft speed. Wake losses add flutter and broadband noise. The
+sound assumes three blades and 27,000 RPM at full speed. Those are audio
+estimates. The synth has yet to be calibrated against flight recordings.
+
+Volume starts at 40% and survives resets until you exit. Pause, loss of
+focus, crashes and reset fade the sound out. **F3** shows the current
+level during flight. The simulation sends a single packed snapshot to a
+separate Windows audio thread. It keeps running if audio is unavailable.
+
+From the build directory, run `Release\sound_tests.exe --preview` to
+write a five-second stereo `motor-preview.wav` without a playback device.
+For a silent device check, run this in PowerShell from the build directory.
+
+```powershell
+(Start-Process .\Release\FPVd-Flight.exe -ArgumentList '--audio-check' -Wait -PassThru).ExitCode
+```
+
+Zero means Windows accepted a buffer on the default output. Exit code 13
+means the check timed out.
 
 ### Crosswind practice
 
@@ -131,7 +157,7 @@ no added camera shake. These are model comparisons, not calibrated results.
 
 Mass, drag, thrust, inertia and controller parameters are estimates.
 Betaflight does not drive flight yet. Individual prop strikes,
-motor audio, geographic scenery and VR remain future work. Display updates
+geographic scenery and VR remain future work. Display updates
 use vertical sync. The desktop prototype does not establish the final
 simulator's latency or frame rate.
 

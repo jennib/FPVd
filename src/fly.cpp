@@ -1,3 +1,4 @@
+#include "audio.hpp"
 #include "radio.hpp"
 #include "view.hpp"
 #include <algorithm>
@@ -13,6 +14,7 @@ using namespace std::chrono;
 struct Session {
     std::mutex lock;
     Screen screen;
+    Audio audio;
     Quad model;
     std::array<bool,256> held{};
     std::vector<Radio> radios;
@@ -68,6 +70,10 @@ struct Session {
         screen.notice=out ? L"Saved flights / flight-"+id+L".csv" : L"Cannot write flight log.";
     }
 
+    SoundInput soundInput() const {
+        const bool live=screen.running && !screen.paused && !screen.quad.crashed && !screen.muted;
+        return {screen.quad.motors,screen.quad.wakeLoss,live ? screen.volume*.01 : 0.};
+    }
     void reset() {
         held={};
         manual=0;
@@ -84,6 +90,7 @@ struct Session {
         screen.quad=model;
         screen.elapsed=screen.late=0;
         screen.sticks={};
+        audio.publish(soundInput());
     }
     void select(int index) {
         reset();
@@ -116,11 +123,21 @@ struct Session {
     void pause() {
         held={};
         if (screen.running) screen.paused=true;
+        audio.publish(soundInput());
     }
     void press(unsigned key) {
         if (key>=held.size()) return;
         held[key]=true;
         if (key=='R') { reset(); return; }
+        if (key=='V' || key==VK_PRIOR || key==VK_NEXT) {
+            if (key=='V') screen.muted=!screen.muted;
+            else {
+                screen.volume=std::clamp(screen.volume+(key==VK_PRIOR ? 10 : -10),0,100);
+                screen.muted=false;
+            }
+            audio.publish(soundInput());
+            return;
+        }
         if (key==VK_F3) { screen.diagnostics=!screen.diagnostics; return; }
         if (key==VK_F5) {
             wchar_t exe[MAX_PATH]{};
@@ -188,6 +205,7 @@ struct Session {
         screen.sticks=screen.dropTest ? DropTest::command(screen.elapsed) : controls();
         model.step(screen.sticks);
         screen.quad=model;
+        audio.publish(soundInput());
         ++screen.elapsed;
         if (screen.dropTest) {
             for (double loss:model.wakeLoss) peakLoss=std::max(peakLoss,loss);
@@ -280,6 +298,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
     SetProcessDPIAware();
     try {
         Session app;
+        if (std::wstring_view(args)==L"--audio-check") {
+            std::jthread sound([&](std::stop_token stop) {app.audio.run(stop);});
+            for (int n=0;n<100 && !app.audio.available();++n) std::this_thread::sleep_for(20ms);
+            return app.audio.available() ? 0 : 13;
+        }
         WNDCLASS cls{};
         cls.hInstance=instance;
         cls.lpszClassName=L"FPVd.Flight";
@@ -292,7 +315,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             std::min(int(size.right-size.left),GetSystemMetrics(SM_CXSCREEN)-60);
         const int height=smoke ? size.bottom-size.top :
             std::min(int(size.bottom-size.top),GetSystemMetrics(SM_CYSCREEN)-100);
-        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field   /   Wind",WS_OVERLAPPEDWINDOW,
+        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field   /   Audio",WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,CW_USEDEFAULT,width,height,nullptr,nullptr,instance,&app);
         if (!window) return 2;
         View view(window,smoke);
@@ -301,6 +324,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             app.press(VK_SPACE); app.press('W');
             for (int i=0;i<650;++i) app.step();
             if (app.screen.quad.position.z> -1 || app.screen.quad.crashed) return 3;
+            if (app.soundInput().volume<=0 || app.soundInput().speeds!=app.model.motors) return 14;
+            app.press('V');
+            if (app.soundInput().volume!=0) return 15;
+            app.press(VK_NEXT);
+            if (app.screen.volume!=30 || app.soundInput().volume<=0) return 16;
+            SendMessage(window,WM_KILLFOCUS,0,0);
+            if (app.soundInput().volume!=0 || !app.screen.paused) return 17;
+            app.press(VK_SPACE);
             view.draw(app.screen,true);
             app.press(VK_F3);
             view.draw(app.screen);
@@ -309,6 +340,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
                 !app.screen.notice.starts_with(L"Saved")) return 6;
             app.press('R');
             if (app.screen.running || !app.screen.quad.grounded) return 4;
+            if (app.screen.volume!=30 || app.soundInput().volume!=0) return 18;
+            app.press(VK_PRIOR);
+            if (app.screen.volume!=40) return 19;
             app.press('P');
             app.press(VK_F6);
             for (unsigned i=0;i<DropTest::durationMs;++i) app.step();
@@ -339,6 +373,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
         app.scan();
         if (!registerRadios(window)) app.screen.notice=L"USB unavailable. Using keyboard.";
         ShowWindow(window,show);
+        std::jthread sound([&](std::stop_token stop) {app.audio.run(stop);});
         std::jthread physics([&](std::stop_token stop) {app.run(stop);});
         MSG msg{};
         int fps=0,frames=0;
@@ -357,6 +392,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
                 if (copy.radio && !copy.running) copy.sticks=app.controls();
             }
             copy.fps=fps;
+            copy.soundReady=app.audio.available();
             view.draw(copy);
             ++frames;
             const auto now=steady_clock::now();

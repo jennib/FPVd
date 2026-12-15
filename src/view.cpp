@@ -298,6 +298,13 @@ void View::Impl::hud(const Screen& s) {
         if (mode==Wind::Mode::Gusts)
             text(w-185,157,L"N     Gust pattern "+std::to_wstring(q.weather.seed),gold,0);
     }
+    if (!s.help && (!s.running || s.paused || s.diagnostics || s.muted)) {
+        const float row=s.running ? 80.f : mode==Wind::Mode::Gusts ? 186.f : 156.f;
+        rect(w-350,row,w-20,row+40);
+        swprintf_s(line,L"V   %s     /     Motors   %d%%",s.muted ? L"Unmute" : L"Mute",s.volume);
+        text(w-185,row+20,s.soundReady ? line : L"Audio output unavailable",
+             s.soundReady && !s.muted ? white : gold,0);
+    }
     if (s.diagnostics && !s.help) {
         rect(20,80,325,372);
         text(172,102,L"FLIGHT DATA     /     F5   SAVE",mint);
@@ -329,8 +336,8 @@ void View::Impl::hud(const Screen& s) {
         text(172,350,line,white,0);
     }
     if (!s.running || s.paused || q.crashed || s.help) {
-        const auto top=s.help ? y-184 : h-256;
-        const auto bottom=s.help ? y+184 : h-93;
+        const auto top=s.help ? y-202 : h-256;
+        const auto bottom=s.help ? y+202 : h-93;
         rect(x-337,top,x+337,bottom,navy,.94f);
         rect(x-337,top,x-332,bottom,q.crashed ? gold : mint,1);
         if (s.help) {
@@ -344,6 +351,7 @@ void View::Impl::hud(const Screen& s) {
             text(x,top+265,L"F3   Diagnostics       F5   Pause and save the last 60 seconds",white,0);
             text(x,top+302,L"Before starting      G   Ground effect      P   Propwash      F6   Drop test",mint,0);
             text(x,top+335,L"F2   Wind mode      ,  .   Wind direction      N   Gust pattern",white,0);
+            text(x,top+368,L"V   Mute or unmute      Page Up / Down   Motor volume",white,0);
         } else {
             text(x,top+29,q.crashed ? L"Contact   /   R to reset" :
                 s.dropTest && s.elapsed>=DropTest::durationMs ? L"Drop complete   /   R to reset" :

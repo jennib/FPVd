@@ -5,6 +5,7 @@
 /flights/
 /flight-smoke.bmp
 /flight-error.txt
+/motor-preview.wav
 /test-output/
 /CMakeUserPresets.json
 *.user

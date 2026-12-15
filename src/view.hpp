@@ -9,6 +9,8 @@ struct Screen {
     FlightState quad;
     bool running{}, paused{}, assist=true, help{}, radio{}, diagnostics{};
     bool dropTest{};
+    bool muted{}, soundReady{};
+    int volume=40;
     int tilt=0, fov=100, fps=0;
     unsigned elapsed{}, late{};
     Sticks sticks{};

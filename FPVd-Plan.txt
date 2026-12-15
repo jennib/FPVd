@@ -1,6 +1,7 @@
 FPVd  /  FPV drone simulator
 Reviewed development plan  |  Revision 4  |  15 December 2026
-Status  |  Proposed design. Implementation and benchmarks are pending.
+Status  |  South Field and Input Lab built. See README.md for tests and limits.
+           Radio, live firmware and end-to-end timing remain unverified.
 
 
 1. THE FLIGHT WE WANT TO DELIVER

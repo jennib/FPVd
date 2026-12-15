@@ -1,0 +1,2 @@
+#pragma once
+inline constexpr char shaderSource[] = R"HLSL(@FIELD_SHADER@)HLSL";

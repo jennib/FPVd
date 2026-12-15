@@ -1,0 +1,10 @@
+/build*/
+/out/
+/.vs/
+/captures/
+/flights/
+/flight-smoke.bmp
+/flight-error.txt
+/test-output/
+/CMakeUserPresets.json
+*.user

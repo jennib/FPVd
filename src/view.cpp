@@ -1,0 +1,360 @@
+#include "view.hpp"
+#include "shader.hpp"
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
+#include <cmath>
+#include <fstream>
+#include <numbers>
+#include <stdexcept>
+
+namespace fpvd {
+using Microsoft::WRL::ComPtr;
+namespace {
+void check(HRESULT hr) {
+    if (FAILED(hr)) {
+        char message[80];
+        sprintf_s(message,"Graphics initialization or drawing failed (0x%08X).",unsigned(hr));
+        throw std::runtime_error(message);
+    }
+}
+struct V4 {
+    float x,y,z,w;
+    V4(Vec v,double a=0) : x(float(v.x)),y(float(v.y)),z(float(v.z)),w(float(a)) {}
+};
+struct Vertex {
+    float x,y,z;
+    V4 color;
+    Vertex(Vec p, V4 c):x(float(p.x)),y(float(p.y)),z(float(p.z)),color(c) {}
+};
+std::vector<Vertex> scene() {
+    std::vector<Vertex> mesh;
+    auto face=[&](Vec a,Vec b,Vec c,Vec d,V4 color) {
+        for (auto p:{a,b,c,a,c,d}) mesh.emplace_back(p,color);
+    };
+    face({-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0},V4({}));
+    face({-3000,-3000,0},{3000,-3000,0},{3000,3000,0},{-3000,3000,0},V4({},2));
+    auto box=[&](Box b,bool shadow) {
+        const Vec c{double(b.color>>16)/255,double((b.color>>8)&255)/255,
+                    double(b.color&255)/255};
+        auto slab=[&](Vec p,Vec u,Vec v,double brightness) {
+            face(p,p+u,p+u+v,p+v,V4(c*brightness,1));
+            if (!shadow) return;
+            auto project=[](Vec point) {
+                return Vec{point.x+point.z*1.35,point.y-point.z*.6,-.002};
+            };
+            face(project(p),project(p+u),project(p+u+v),project(p+v),V4({},3));
+        };
+        const Vec x{2*b.half.x,0,0},y{0,2*b.half.y,0},z{0,0,2*b.half.z};
+        const auto lo=b.center-b.half;
+        slab(lo,x,y,1.13); slab(lo+z,x,y,.52);
+        slab(lo,x,z,.97); slab(lo+y,x,z,.71);
+        slab(lo,y,z,.83); slab(lo+x,y,z,1.08);
+    };
+    for (const auto& b:field()) {
+        box(b,true);
+        if (b.half.y==1.2) {
+            for (int j=-9;j<=9;++j)
+                box({b.center+Vec{j*.31,1.2,0},{.036,.01,1.25},b.color},false);
+        }
+    }
+    for (auto gate:gates) {
+        for (auto side:{-1.,1.}) {
+            const double y=gate.y+side*(aperture+.13);
+            for (double h:{.6,1.,gate.height-.6,gate.height-1.})
+                box({{gate.x,y,-h},{.183,.133,.105},0xfff7e6},false);
+        }
+        for (int j=-4;j<=4;++j)
+            box({{gate.x,gate.y+j*.55,-gate.height-.14},{.184,.19,.144},
+                 j%2==0 ? 0xfff7e6u : 0x232f35u},false);
+        for (int i=-2;i<=2;++i) {
+            const Vec mid{gate.x+i*2.,gate.y,-.006};
+            for (double s:{-1.,1.}) {
+                const Vec start=mid+Vec{-.4,s*.6,0};
+                face(start,mid,mid+Vec{.21,0,0},start+Vec{.21,0,0},V4({1,.91,.68},1));
+            }
+        }
+    }
+    return mesh;
+}
+
+ComPtr<ID3DBlob> compile(const char* entry,const char* model) {
+    ComPtr<ID3DBlob> code,errors;
+    HRESULT hr=D3DCompile(shaderSource,sizeof(shaderSource)-1,nullptr,nullptr,nullptr,
+                          entry,model,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+    if (FAILED(hr) && errors)
+        throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
+    check(hr);
+    return code;
+}
+}
+
+struct View::Impl {
+    HWND window;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain> swap;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    ComPtr<ID3D11Buffer> vertices,camera;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11DepthStencilState> depthState;
+    ComPtr<ID2D1Factory> d2d;
+    ComPtr<ID2D1RenderTarget> overlay;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    ComPtr<IDWriteFactory> write;
+    ComPtr<IDWriteTextFormat> normal,bold,large;
+    UINT count{},width{},height{};
+
+    Impl(HWND hwnd,bool software):window(hwnd) {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount=2;
+        desc.OutputWindow=hwnd;
+        desc.Windowed=TRUE;
+        desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        auto create=[&](D3D_DRIVER_TYPE driver){
+            return D3D11CreateDeviceAndSwapChain(nullptr,driver,nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&desc,
+                &swap,&device,nullptr,&context);
+        };
+        if (software || FAILED(create(D3D_DRIVER_TYPE_HARDWARE)))
+            check(create(D3D_DRIVER_TYPE_WARP));
+        ComPtr<IDXGIDevice1> dx;
+        check(device.As(&dx));
+        check(dx->SetMaximumFrameLatency(1));
+        auto v=compile("vs","vs_5_0"),p=compile("ps","ps_5_0");
+        check(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
+        check(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
+        const D3D11_INPUT_ELEMENT_DESC elements[]{
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        check(device->CreateInputLayout(elements,2,v->GetBufferPointer(),v->GetBufferSize(),&layout));
+        auto data=scene();
+        count=UINT(data.size());
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth=count*sizeof(Vertex);
+        bd.Usage=D3D11_USAGE_IMMUTABLE;
+        bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA init{data.data(),0,0};
+        check(device->CreateBuffer(&bd,&init,&vertices));
+        bd.ByteWidth=4*sizeof(V4);
+        bd.Usage=D3D11_USAGE_DEFAULT;
+        bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        check(device->CreateBuffer(&bd,nullptr,&camera));
+        D3D11_RASTERIZER_DESC rd{};
+        rd.CullMode=D3D11_CULL_NONE;
+        rd.FillMode=D3D11_FILL_SOLID;
+        rd.DepthClipEnable=TRUE;
+        check(device->CreateRasterizerState(&rd,&raster));
+        D3D11_DEPTH_STENCIL_DESC dd{};
+        dd.DepthEnable=TRUE;
+        dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+        dd.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        check(device->CreateDepthStencilState(&dd,&depthState));
+        check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,d2d.GetAddressOf()));
+        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(write.GetAddressOf())));
+        auto font=[&](auto& format,float size,DWRITE_FONT_WEIGHT weight){
+            check(write->CreateTextFormat(L"Segoe UI",nullptr,weight,DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,size,L"en-US",&format));
+            format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        };
+        font(normal,16,DWRITE_FONT_WEIGHT_MEDIUM);
+        font(bold,16,DWRITE_FONT_WEIGHT_BOLD);
+        font(large,27,DWRITE_FONT_WEIGHT_BOLD);
+    }
+
+    void resize(UINT w,UINT h) {
+        if (w==width && h==height) return;
+        width=w; height=h;
+        context->ClearState();
+        brush.Reset(); overlay.Reset(); target.Reset(); depth.Reset();
+        check(swap->ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0));
+        ComPtr<ID3D11Texture2D> image;
+        check(swap->GetBuffer(0,IID_PPV_ARGS(&image)));
+        check(device->CreateRenderTargetView(image.Get(),nullptr,&target));
+        ComPtr<IDXGISurface> surface;
+        check(image.As(&surface));
+        const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
+        check(d2d->CreateDxgiSurfaceRenderTarget(surface.Get(),&props,&overlay));
+        check(overlay->CreateSolidColorBrush(D2D1::ColorF(0xffffff),&brush));
+        D3D11_TEXTURE2D_DESC ds{};
+        ds.Width=w; ds.Height=h; ds.ArraySize=ds.MipLevels=ds.SampleDesc.Count=1;
+        ds.Format=DXGI_FORMAT_D32_FLOAT; ds.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> buffer;
+        check(device->CreateTexture2D(&ds,nullptr,&buffer));
+        check(device->CreateDepthStencilView(buffer.Get(),nullptr,&depth));
+    }
+    void render(const Screen& s) {
+        const auto& q=s.quad;
+        double k=1/std::tan(s.fov*std::numbers::pi/360.);
+        double tilt=s.tilt*std::numbers::pi/180.;
+        auto a=q.attitude;
+        const V4 data[]{
+            V4(q.position,k),V4(a.rotate({cos(tilt),0,-sin(tilt)}),k*width/height),
+            V4(a.rotate({0,1,0})),V4(a.rotate({sin(tilt),0,cos(tilt)}))};
+        context->UpdateSubresource(camera.Get(),0,nullptr,data,0,0);
+        context->OMSetRenderTargets(1,target.GetAddressOf(),depth.Get());
+        context->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        context->OMSetDepthStencilState(depthState.Get(),0);
+        D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1};
+        context->RSSetViewports(1,&vp);
+        context->RSSetState(raster.Get());
+        const UINT stride=sizeof(Vertex),offset=0;
+        context->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
+        context->IASetInputLayout(layout.Get());
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetConstantBuffers(0,1,camera.GetAddressOf());
+        context->VSSetShader(vs.Get(),nullptr,0);
+        context->PSSetShader(ps.Get(),nullptr,0);
+        context->Draw(count,0);
+        context->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+    void hud(const Screen& s);
+    void saveFrame();
+};
+
+void View::Impl::hud(const Screen& s) {
+    const Quad& q=s.quad;
+    const float k=std::min(width/1100.f,height/640.f);
+    const float w=width/k,h=height/k,x=w/2,y=h/2;
+    static constexpr unsigned navy=0x101f2c,white=0xffffff,mint=0x61f6cf,gold=0xffc36c;
+    overlay->BeginDraw();
+    overlay->SetTransform(D2D1::Matrix3x2F::Scale(k,k));
+    auto rect=[&](float l,float t,float r,float b,unsigned col=navy,float opacity=.86f) {
+        brush->SetColor(D2D1::ColorF(col,opacity));
+        overlay->FillRectangle({l,t,r,b},brush.Get());
+    };
+    auto text=[&](float cx,float cy,const std::wstring& line,unsigned col=white,int size=1) {
+        auto font=size==2 ? large.Get() : size==1 ? bold.Get() : normal.Get();
+        font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        brush->SetColor(D2D1::ColorF(col));
+        overlay->DrawText(line.c_str(),UINT(line.size()),font,
+            D2D1::RectF(cx-520,cy-23,cx+520,cy+23),brush.Get());
+    };
+    wchar_t line[160];
+    rect(20,20,295,66);
+    rect(20,20,25,66,mint,1);
+    text(71,43,L"FPVd",white,2);
+    text(196,43,s.assist ? L"TRAINER   /   NATIVE" : L"ACRO   /   NATIVE",mint);
+    rect(x-80,20,x+80,66);
+    text(x,43,L"GATES    "+std::to_wstring(q.passed)+L"  /  5");
+    rect(w-295,20,w-20,66);
+    swprintf_s(line,L"%02u:%02u    /    %s    /    %.1f V",
+        s.elapsed/60000,(s.elapsed/1000)%60,
+        s.fps ? (std::to_wstring(s.fps)+L" FPS").c_str() : L"-- FPS",q.voltage);
+    text(w-157,43,line);
+    rect(x-9,y-1,x+9,y+1,navy);
+    rect(x-1,y-9,x+1,y+9,navy);
+    rect(x-6,y-.7f,x+6,y+.7f,white,1);
+    rect(x-.7f,y-6,x+.7f,y+6,white,1);
+
+    rect(20,h-70,383,h-20);
+    swprintf_s(line,L"%.1f m     /     %.1f km/h     /     %.0f%% THR",
+        std::max(0.,-q.position.z-Quad::radius),q.velocity.norm()*3.6,q.collective*100);
+    text(201,h-45,line);
+    rect(20,h-24,20+363*float(q.collective),h-20,mint,1);
+    rect(w-383,h-70,w-20,h-20);
+    swprintf_s(line,L"TILT  %d°     /     FOV  %d°     /     F1   HELP",s.tilt,s.fov);
+    text(w-201,h-45,line);
+    if (s.diagnostics && !s.help) {
+        rect(20,80,325,300);
+        text(172,102,L"FLIGHT DATA     /     F5   SAVE",mint);
+        const auto& u=s.sticks;
+        swprintf_s(line,L"T %.2f     R %+.2f    P %+.2f    Y %+.2f",u.throttle,u.roll,u.pitch,u.yaw);
+        text(172,134,line,white,0);
+        swprintf_s(line,L"Rates    %+.0f    %+.0f    %+.0f  °/s",
+                   q.rates.x*57.29578,q.rates.y*57.29578,q.rates.z*57.29578);
+        text(172,162,line,white,0);
+        for (int j=0;j<4;++j) {
+            float l=42+j*68.f;
+            rect(l,185,l+53,237,0x405261);
+            rect(l,237-52*float(q.motors[j]),l+53,237,mint);
+            text(l+26,249,L"M"+std::to_wstring(j+1),white,0);
+        }
+        swprintf_s(line,L"Steps late by 1 ms or more     %u",s.late);
+        text(172,279,line,s.late ? gold : white,0);
+    }
+    if (!s.running || s.paused || q.crashed || s.help) {
+        const auto top=s.help ? y-148 : h-225;
+        const auto bottom=s.help ? y+148 : h-93;
+        rect(x-337,top,x+337,bottom,navy,.94f);
+        rect(x-337,top,x-332,bottom,q.crashed ? gold : mint,1);
+        if (s.help) {
+            text(x,top+32,L"Flight controls",white,2);
+            text(x,top+72,L"W / S   Climb or descend       A / D   Yaw       Arrows   Pitch and roll");
+            text(x,top+104,L"Space   Start or pause      R   Reset      F1   Close help");
+            text(x,top+136,L"While stopped      M   Trainer or Acro      Tab   Input device");
+            text(x,top+168,L"Acro keyboard      W / S   Adjust throttle      H   Hover preset");
+            text(x,top+200,L"[  ]   Camera tilt      -  +   Field of view      Esc   Exit");
+            text(x,top+232,s.device,mint);
+            text(x,top+265,L"F3   Diagnostics       F5   Pause and save the last 60 seconds",white,0);
+        } else {
+            text(x,top+29,q.crashed ? L"Contact   /   R to reset" :
+                s.paused ? L"Paused   /   Space to resume" : L"South Field   /   Space to start",
+                q.crashed ? gold : white,2);
+            text(x,top+69,s.notice.empty() ?
+                (s.radio ? s.device+L"     /     Acro" :
+                 s.assist ? L"W / S   Climb or descend       A / D   Yaw       Arrows   Pitch and roll" :
+                 L"W / S   Adjust throttle       A / D   Yaw       Arrows   Pitch and roll")
+                 : s.notice,mint);
+            text(x,top+102,L"R   Reset        M   Mode        Tab   Device        F3   Data        F5   Save",white,0);
+        }
+    } else if (q.passed==int(gates.size())) {
+        rect(x-128,82,x+128,121);
+        text(x,101,L"Course clear    /    R to reset",mint);
+    }
+    check(overlay->EndDraw());
+}
+
+void View::Impl::saveFrame() {
+    ComPtr<ID3D11Texture2D> back,readable;
+    check(swap->GetBuffer(0,IID_PPV_ARGS(&back)));
+    D3D11_TEXTURE2D_DESC d{};
+    back->GetDesc(&d);
+    d.Usage=D3D11_USAGE_STAGING;
+    d.BindFlags=d.MiscFlags=0;
+    d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    check(device->CreateTexture2D(&d,nullptr,&readable));
+    context->CopyResource(readable.Get(),back.Get());
+    D3D11_MAPPED_SUBRESOURCE pixels{};
+    check(context->Map(readable.Get(),0,D3D11_MAP_READ,0,&pixels));
+    BITMAPINFOHEADER info{};
+    info.biSize=sizeof(info); info.biWidth=LONG(width); info.biHeight=-LONG(height);
+    info.biPlanes=1; info.biBitCount=32;
+    BITMAPFILEHEADER file{};
+    file.bfType=0x4D42; file.bfOffBits=sizeof(file)+sizeof(info);
+    file.bfSize=file.bfOffBits+width*height*4;
+    std::ofstream out("flight-smoke.bmp",std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&file),sizeof(file));
+    out.write(reinterpret_cast<const char*>(&info),sizeof(info));
+    for (UINT j=0;j<height;++j)
+        out.write(static_cast<const char*>(pixels.pData)+j*pixels.RowPitch,width*4);
+    context->Unmap(readable.Get(),0);
+    out.close();
+    if (!out) throw std::runtime_error("Could not save test frame.");
+}
+
+View::View(HWND window,bool software):impl(std::make_unique<Impl>(window,software)) {}
+View::~View()=default;
+void View::draw(const Screen& screen,bool save) {
+    RECT r{};
+    GetClientRect(impl->window,&r);
+    if (!r.right || !r.bottom) return;
+    impl->resize(r.right,r.bottom);
+    impl->render(screen);
+    impl->hud(screen);
+    if (save) impl->saveFrame();
+    check(impl->swap->Present(1,0));
+}
+}

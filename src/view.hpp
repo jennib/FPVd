@@ -1,0 +1,24 @@
+#pragma once
+#include "flight.hpp"
+#include <windows.h>
+#include <memory>
+#include <string>
+
+namespace fpvd {
+struct Screen {
+    Quad quad;
+    bool running{}, paused{}, assist=true, help{}, radio{}, diagnostics{};
+    int tilt=0, fov=100, fps=0;
+    unsigned elapsed{}, late{};
+    Sticks sticks{};
+    std::wstring device=L"KEYBOARD", notice;
+};
+class View {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+public:
+    View(HWND window,bool software);
+    ~View();
+    void draw(const Screen& screen,bool save=false);
+};
+}

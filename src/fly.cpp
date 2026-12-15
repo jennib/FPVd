@@ -1,0 +1,308 @@
+#include "radio.hpp"
+#include "view.hpp"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+namespace {
+using namespace fpvd;
+using namespace std::chrono;
+struct Session {
+    std::mutex lock;
+    Screen screen;
+    std::array<bool,256> held{};
+    std::vector<Radio> radios;
+    Mapping mapping=defaultMapping;
+    int device=-1;
+    std::vector<BYTE> packet;
+    bool received{};
+    double manual{};
+    struct Record {
+        unsigned ms,late;
+        Sticks sticks;
+        Quad q;
+    };
+    // Fixed storage keeps allocations and file I/O out of the simulation loop.
+    std::vector<Record> history = std::vector<Record>(6000);
+    std::size_t records{};
+
+    void save(const std::filesystem::path& folder) {
+        if (!records) { screen.notice=L"No samples to save yet."; return; }
+        pause();
+        const auto id=std::to_wstring(duration_cast<microseconds>(
+            system_clock::now().time_since_epoch()).count());
+        std::error_code ec;
+        std::filesystem::create_directories(folder,ec);
+        std::ofstream out(folder/(L"flight-"+id+L".csv"));
+        out.precision(10);
+        out<<"time_ms,late_steps,trainer,throttle,roll,pitch,yaw,x_m,y_m,height_m,"
+             "vx,vy,vz_down,qw,qx,qy,qz,roll_rad_s,pitch_rad_s,yaw_rad_s,"
+             "volts,m1,m2,m3,m4,gates,crash\n";
+        for (auto i=records-std::min(records,history.size());i<records;++i) {
+            const auto& [ms,late,s,q]=history[i%history.size()];
+            auto vec=[&](Vec v){out<<','<<v.x<<','<<v.y<<','<<v.z;};
+            out<<ms<<','<<late<<','<<s.assist<<','<<s.throttle<<','<<s.roll<<','
+               <<s.pitch<<','<<s.yaw;
+            vec({q.position.x,q.position.y,-q.position.z});
+            vec(q.velocity);
+            out<<','<<q.attitude.w;
+            vec(q.attitude.v);
+            vec(q.rates);
+            out<<','<<q.voltage;
+            for (auto m:q.motors) out<<','<<m;
+            out<<','<<q.passed<<','<<q.crashed<<'\n';
+        }
+        out.close();
+        screen.notice=out ? L"Saved flights / flight-"+id+L".csv" : L"Cannot write flight log.";
+    }
+
+    void reset() {
+        held={};
+        manual=0;
+        records=0;
+        screen.running=screen.paused=screen.help=false;
+        screen.notice.clear();
+        screen.quad={};
+        screen.elapsed=screen.late=0;
+        screen.sticks={};
+    }
+    void select(int index) {
+        reset();
+        device=index;
+        received=false;
+        screen.radio=device>=0;
+        screen.assist=!screen.radio;
+        screen.device=screen.radio ? radios[device].name : L"KEYBOARD";
+    }
+    void scan() {
+        radios=devices();
+        select(-1);
+    }
+    void receive(HRAWINPUT handle) {
+        if (device<0) return;
+        UINT bytes{};
+        if (GetRawInputData(handle,RID_INPUT,nullptr,&bytes,sizeof(RAWINPUTHEADER))!=0 ||
+            bytes<sizeof(RAWINPUTHEADER)) return;
+        packet.resize(bytes);
+        if (GetRawInputData(handle,RID_INPUT,packet.data(),&bytes,sizeof(RAWINPUTHEADER))!=bytes)
+            return;
+        auto* event=reinterpret_cast<RAWINPUT*>(packet.data());
+        auto& radio=radios[device];
+        if (event->header.dwType!=RIM_TYPEHID || event->header.hDevice!=radio.device) return;
+        auto& hid=event->data.hid;
+        for (DWORD i=0;i<hid.dwCount;++i)
+            received |= radio.decode(reinterpret_cast<char*>(hid.bRawData+i*hid.dwSizeHid),
+                                     hid.dwSizeHid);
+    }
+    void pause() {
+        held={};
+        if (screen.running) screen.paused=true;
+    }
+    void press(unsigned key) {
+        if (key>=held.size()) return;
+        held[key]=true;
+        if (key=='R') { reset(); return; }
+        if (key==VK_F3) { screen.diagnostics=!screen.diagnostics; return; }
+        if (key==VK_F5) {
+            wchar_t exe[MAX_PATH]{};
+            if (GetModuleFileName(nullptr,exe,MAX_PATH)<MAX_PATH) {
+                screen.help=false;
+                save(std::filesystem::path(exe).parent_path()/L"flights");
+            }
+            return;
+        }
+        if (key==VK_F1) { pause(); screen.help=!screen.help; return; }
+        if (screen.help || screen.quad.crashed) return;
+        if (key==VK_SPACE) {
+            if (device>=0 && !screen.running &&
+                (!received || mapInput(radios[device].state,mapping).throttle>.08)) {
+                screen.notice=L"Move radio sticks and lower throttle. Check radio mapping in README.";
+                return;
+            }
+            if (screen.running && !screen.paused) pause();
+            else { screen.running=true; screen.paused=false; screen.notice.clear(); }
+        }
+        if (!screen.running) {
+            if (key=='M' && !screen.radio) screen.assist=!screen.assist;
+            if (key==VK_TAB) {
+                select(device+1<int(radios.size()) ? device+1 : -1);
+                if (radios.empty()) screen.notice=L"No radio detected. Connect in USB joystick mode.";
+            }
+        }
+        if (key=='H') manual=.157;
+        if (key==VK_OEM_4 || key==VK_OEM_6)
+            screen.tilt=std::clamp(screen.tilt+(key==VK_OEM_4 ? -5 : 5),0,60);
+        if (key==VK_OEM_MINUS || key==VK_OEM_PLUS)
+            screen.fov=std::clamp(screen.fov+(key==VK_OEM_MINUS ? -5 : 5),70,140);
+    }
+    Sticks controls() {
+        if (device>=0) return mapInput(radios[device].state,mapping);
+        auto input=[&](int plus,int minus){return double(held[plus])-double(held[minus]);};
+        const auto climb=input('W','S');
+        double throttle=.5+climb*.5;
+        if (!screen.assist) {
+            manual=std::clamp(manual+climb*.40*Quad::dt,0.,1.);
+            throttle=manual;
+        }
+        const auto scale=screen.assist ? .78 : .22;
+        return {throttle,scale*input(VK_RIGHT,VK_LEFT),scale*input(VK_DOWN,VK_UP),
+                (screen.assist ? 1. : .32)*input('D','A'),screen.assist};
+    }
+    void step() {
+        screen.sticks=controls();
+        screen.quad.step(screen.sticks);
+        ++screen.elapsed;
+        if (screen.elapsed%10==0 || screen.quad.crashed) {
+            history[records%history.size()]={screen.elapsed,screen.late,screen.sticks,screen.quad};
+            ++records;
+        }
+    }
+    void run(std::stop_token stop) {
+        // Fixed simulation time independent of presentation. Bound the catch-up
+        // interval after a debugger stop or system suspend.
+        HANDLE timer=CreateWaitableTimerEx(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_ALL_ACCESS);
+        auto next=steady_clock::now();
+        while (!stop.stop_requested()) {
+            const auto now=steady_clock::now();
+            if (now<next) {
+                LARGE_INTEGER delay{};
+                delay.QuadPart=-std::max(1LL,duration_cast<nanoseconds>(next-now).count()/100);
+                if (timer && SetWaitableTimer(timer,&delay,0,nullptr,nullptr,FALSE))
+                    WaitForSingleObject(timer,10);
+                else std::this_thread::sleep_until(next);
+                continue;
+            }
+            std::lock_guard guard(lock);
+            if (!screen.running || screen.paused || screen.quad.crashed) {
+                next=now+4ms;
+                continue;
+            }
+            if (now-next>100ms) {
+                pause();
+                screen.notice=L"Long scheduling gap. Simulation paused.";
+                continue;
+            }
+            if (now-next>=1ms) ++screen.late;
+            step();
+            next+=1ms;
+        }
+        if (timer) CloseHandle(timer);
+    }
+};
+
+LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM w,LPARAM l) {
+    auto* app=reinterpret_cast<Session*>(GetWindowLongPtr(window,GWLP_USERDATA));
+    if (msg==WM_NCCREATE) {
+        app=static_cast<Session*>(reinterpret_cast<CREATESTRUCT*>(l)->lpCreateParams);
+        SetWindowLongPtr(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));
+    }
+    if (!app) return DefWindowProc(window,msg,w,l);
+    if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (msg==WM_KEYDOWN && w==VK_ESCAPE) { DestroyWindow(window); return 0; }
+    {
+        std::lock_guard guard(app->lock);
+        switch (msg) {
+            case WM_KILLFOCUS: app->pause(); return 0;
+            case WM_INPUT_DEVICE_CHANGE: app->scan(); return 0;
+            case WM_INPUT: app->receive(reinterpret_cast<HRAWINPUT>(l)); break;
+            case WM_KEYDOWN: if (!(l & (1LL<<30))) app->press(unsigned(w)); return 0;
+            case WM_KEYUP: if (w<256) app->held[w]=false; return 0;
+            case WM_ERASEBKGND: return 1;
+        }
+    }
+    return DefWindowProc(window,msg,w,l);
+}
+
+void loadMapping(Session& app) {
+    wchar_t exe[MAX_PATH]{};
+    if (GetModuleFileName(nullptr,exe,MAX_PATH)>=MAX_PATH) return;
+    std::ifstream file(std::filesystem::path(exe).parent_path()/L"radio.txt");
+    if (!file) return;
+    bool seen[9]{};
+    for (int& channel : app.mapping) {
+        if (!(file>>channel) || channel==0 || channel>8 || channel< -8 || seen[std::abs(channel)])
+            throw std::runtime_error("radio.txt needs four unique axes from 1 to 8, optionally negative.");
+        seen[std::abs(channel)]=true;
+    }
+}
+}
+
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
+    const bool smoke=std::wstring_view(args)==L"--smoke";
+    SetProcessDPIAware();
+    try {
+        Session app;
+        WNDCLASS cls{};
+        cls.hInstance=instance;
+        cls.lpszClassName=L"FPVd.Flight";
+        cls.lpfnWndProc=handle;
+        cls.hCursor=LoadCursor(nullptr,IDC_ARROW);
+        if (!RegisterClass(&cls)) return 1;
+        RECT size{0,0,1280,720};
+        AdjustWindowRect(&size,WS_OVERLAPPEDWINDOW,FALSE);
+        const int width=smoke ? size.right-size.left :
+            std::min(int(size.right-size.left),GetSystemMetrics(SM_CXSCREEN)-60);
+        const int height=smoke ? size.bottom-size.top :
+            std::min(int(size.bottom-size.top),GetSystemMetrics(SM_CYSCREEN)-100);
+        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field",WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,CW_USEDEFAULT,width,height,nullptr,nullptr,instance,&app);
+        if (!window) return 2;
+        View view(window,smoke);
+        if (smoke) {
+            view.draw(app.screen);
+            app.press(VK_SPACE); app.press('W');
+            for (int i=0;i<650;++i) app.step();
+            if (app.screen.quad.position.z> -1 || app.screen.quad.crashed) return 3;
+            view.draw(app.screen,true);
+            app.press(VK_F3);
+            view.draw(app.screen);
+            app.save("test-output");
+            if (!app.screen.paused || app.records!=65 ||
+                !app.screen.notice.starts_with(L"Saved")) return 6;
+            app.press('R');
+            if (app.screen.running || !app.screen.quad.grounded) return 4;
+            return 0;
+        }
+        loadMapping(app);
+        app.scan();
+        if (!registerRadios(window)) app.screen.notice=L"USB unavailable. Using keyboard.";
+        ShowWindow(window,show);
+        std::jthread physics([&](std::stop_token stop) {app.run(stop);});
+        MSG msg{};
+        int fps=0,frames=0;
+        auto mark=steady_clock::now();
+        for (;;) {
+            while (PeekMessage(&msg,nullptr,0,0,PM_REMOVE)) {
+                if (msg.message==WM_QUIT) return 0;
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+            if (IsIconic(window)) { WaitMessage(); continue; }
+            Screen copy;
+            {
+                std::lock_guard guard(app.lock);
+                copy=app.screen;
+                if (copy.radio && !copy.running) copy.sticks=app.controls();
+            }
+            copy.fps=fps;
+            view.draw(copy);
+            ++frames;
+            const auto now=steady_clock::now();
+            if (now-mark>=500ms) {
+                fps=int(frames/duration<double>(now-mark).count()+.5);
+                frames=0;
+                mark=now;
+            }
+            if (!copy.running || copy.paused || copy.quad.crashed)
+                MsgWaitForMultipleObjects(0,nullptr,FALSE,30,QS_ALLINPUT);
+        }
+    } catch (const std::exception& e) {
+        if (smoke) std::ofstream("flight-error.txt")<<e.what();
+        else MessageBoxA(nullptr,e.what(),"FPVd Flight",MB_ICONERROR);
+        return 5;
+    }
+}

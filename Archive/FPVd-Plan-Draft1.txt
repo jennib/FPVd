@@ -1,0 +1,210 @@
+FPVd  /  Real-time aircraft and airflow simulator
+Design plan for review  |  Draft 1  |  15 December 2026
+
+
+1. WHAT WE'RE BUILDING
+======================
+
+Design an airfoil, see how it behaves in a wind tunnel, build an aircraft
+from it, then fly that same model on a monitor or in VR.
+
+The priority is the most accurate flight behavior we can sustain at low
+latency. When computing resources run short, reduce airflow detail first.
+Keep the controls responsive and make any loss of accuracy visible.
+
+The first proof is simple. Take one airfoil and use it in a fixed wing,
+a powered propeller and a freely turning rotor. Change the shape once and
+see the consequences in all three. The engine should calculate forces from
+the geometry, motion and surrounding air without an aircraft-type switch.
+
+The first release will target rigid, subsonic aircraft. Users can supply
+new airfoil shapes, dimensions, mass properties, joints and controls.
+An arbitrary CAD mesh alone cannot tell us how a machine is built or
+how accurately we can predict its flight.
+
+
+2. DESIGN, ANALYZE, FLY
+=======================
+
+DESIGN
+
+  Draw an airfoil, generate a standard profile or import coordinates.
+  Specify profiles at stations along a wing or blade. Vary chord, twist,
+  sweep and orientation between stations. Add bodies, hinges, motors,
+  shafts, batteries, control surfaces and other components.
+
+  Calculate mass, center of gravity (CG) and rotational inertia from
+  component placement. Update them as assemblies move. Account for
+  drag from exposed hardware as well as wings and bodies.
+
+ANALYZE
+
+  Start in a 2D wind tunnel. Vary airspeed, angle of attack and airfoil
+  shape. Plot lift, drag and pitching moment. Show pressure or flow detail
+  only when the selected solver actually computes it.
+
+  In the 3D test stand, inspect forces, moments, wakes and balance.
+  Move a battery and see how CG, inertia and required trim change.
+  Display center of pressure where meaningful. For fixed wings, also
+  estimate the neutral point and static margin near a chosen flight condition.
+
+  Solve for steady flight using available control travel and power.
+  Report any remaining imbalance or control limit. Then apply a disturbance
+  to see whether the aircraft recovers or diverges. A trimmed aircraft
+  can still be unstable.
+
+FLY
+
+  Use the same force calculations in the test stand and in flight.
+  Start with a USB radio, a simple flat-screen scene and recorded telemetry.
+  Add OpenXR for PC VR after measuring latency under graphics load.
+  Keep stabilization optional and separate from the airframe model.
+
+
+3. HOW THE PHYSICS WILL WORK
+============================
+
+Airfoil analysis
+
+  Generate a quick estimate for a new profile, then refine it in the
+  background. Cache curves of lift, drag and pitching moment across flow
+  conditions. Record which values were measured, predicted or extrapolated.
+  Flag deep stall, reversed flow and other poorly supported conditions.
+  Apply refinements between runs so a model stays consistent during flight.
+
+Three-dimensional airflow
+
+  Sample local air motion along each wing, blade and control surface.
+  Account for body motion, rotation, wind and the wakes from other surfaces.
+  Couple the sections through a 3D lifting model so wing span and tip
+  vortices affect the result. Sum forces at their physical locations and
+  include each section's pitching moment.
+
+  Track pressure drag, skin friction, induced drag and interactions between
+  components. Check that each contribution is counted once. For example,
+  a deflected elevator already generates drag. Adding a blanket trim
+  penalty would count some of it twice.
+
+Mechanics and controls
+
+  Compute rotor speed from drive torque, aerodynamic torque, friction and
+  inertia. Air must be able to drive a disconnected rotor. Model motor
+  response, battery voltage sag, shafts and clutches where fitted.
+
+  Use aerodynamic surfaces for stabilizers, elevators, rudders, flaps and
+  trim tabs. Distinguish radio trim from physical tabs and adjustable
+  stabilizers. Model actuator speed, travel and torque limits. Add cyclic
+  and collective pitch, blade flapping and tilting joints as needed.
+
+Weather, ground and wakes
+
+  Use a repeatable wind field with gusts that travel through space. Sample
+  across the aircraft so one wing can encounter a gust before the other.
+  Model ground proximity per rotor and separately for finite wings.
+  Test a quad hovering halfway over a ledge.
+
+  Begin with simplified induced flow and wake history. Add GPU vortex
+  particles for persistent wakes. Investigate a local fluid grid near
+  obstacles only if tests expose errors worth the extra computing cost.
+
+
+4. BUILD ORDER AND EVIDENCE REQUIRED
+====================================
+
+1  Airfoil wind tunnel and timing tests
+   Import a measured airfoil and a custom shape. Compare predictions with
+   wind-tunnel data at matching conditions. Publish error by operating
+   range and show where predictions fail. Benchmark input and display
+   latency in a minimal scene before committing to a graphics engine.
+
+2  Wing, balance and glider
+   Verify free fall, inertia and force application with simple known cases.
+   Test wings of different spans using one profile. Move the CG, trim a
+   glider for a steady descent and measure its response to a pitch disturbance.
+
+3  Powered and free rotors
+   Compare thrust and torque with measured propeller data. Disconnect the
+   drive and verify energy balance during spin-down and wind-driven rotation.
+   Test a rotor in controlled airflow before attempting a complete autogyro.
+
+4  First flyable aircraft
+   Fly a powered fixed wing and an FPV quad using the same core. Test radio
+   response, gusts and partial ground effect. Compare quad rate response
+   with recorded flight logs. Reserve separate flights for validation.
+
+5  GPU wakes and CPU fallback
+   Replay identical inputs and wind on both paths. Compare forces, aircraft
+   response and latency during wake crossings and rapid descents. Deliberately
+   overload the GPU and verify that the flight loop keeps running without
+   a sudden force jump. Document any conditions the fallback cannot reproduce.
+
+6  Advanced aircraft and VR
+   Validate an autogyro in sustained autorotation, a helicopter in hover
+   and a tiltrotor through transition. Check how rotor wash changes wing
+   loads. Test VR goggles mode first, then optional immersive stereo.
+   Track each aircraft's validated operating range separately.
+
+
+5. PERFORMANCE AND TECHNOLOGY
+=============================
+
+Proposed baseline, subject to measurements
+
+  - Standalone C++20 core, CMake builds, SI units and double-precision
+    rigid-body calculations. Python for analysis and automated comparisons.
+  - Windows first. Keep the core portable and runnable without graphics.
+  - Evaluate Vulkan Compute for cross-vendor GPU work and Unreal Engine
+    for presentation. Use the current PC for fallback checks only.
+  - Start with a 1,000 Hz fixed physics step. Compare against smaller
+    steps to find where results converge. Give fast rotors and controllers
+    additional steps when needed. Keep rendering independent.
+  - Measure GPU result age. When wake data becomes stale, transition
+    smoothly to the simpler model. Never wait indefinitely for the GPU.
+
+Initial test goals, not measured results
+
+  - Sustain 144 frames per second on a monitor and 90 in PC VR on agreed
+    reference hardware. Report missed frames and physics deadlines.
+  - Aim for under 15 ms median stick-to-screen delay on a high-refresh
+    monitor using a direct input marker. Record the 99th percentile too.
+    Measure actual aircraft response separately to preserve motor lag.
+  - Measure VR head-motion latency separately from radio response.
+  - Save aircraft geometry, model version, control inputs, weather seed
+    and timing data with each test so comparisons can be repeated.
+
+
+6. DECISIONS STILL OPEN
+=======================
+
+  - Which desktop GPU, monitor, USB radio and VR headset should define
+    our performance tests?
+  - Which physical aircraft and measured data can we use for validation?
+  - How much error is acceptable in lift, drag, trim, rotor torque and
+    pilot response? Set tolerances before tuning against validation data.
+  - Should the first public prototype emphasize the wind tunnel and design
+    tools, or the first flyable aircraft?
+
+Recommended first deliverable
+
+  A small interactive airfoil wind tunnel with a measured reference case,
+  a custom profile, error plots and a latency report. Use those results
+  to decide how much of the airflow model can run live.
+
+
+7. TECHNICAL REFERENCES
+=======================
+
+Measured airfoil and propeller data from the University of Illinois
+https://m-selig.ae.illinois.edu/pd.html
+https://m-selig.ae.illinois.edu/props/propDB.html
+
+Candidate airfoil tools for quick estimates and background analysis
+https://github.com/peterdsharpe/NeuralFoil
+https://archive.aoe.vt.edu/mason/Mason_f/XFOILman.pdf
+
+Section-based aerodynamics and vortex wake modeling
+https://openfast.readthedocs.io/en/main/source/user/aerodyn/introduction.html
+https://flow.byu.edu/FLOWUnsteady/
+
+Experimental results for partial ground effect on multirotors
+https://onlinelibrary.wiley.com/doi/10.1155/2017/1823056

@@ -1,0 +1,355 @@
+FPVd  /  Real-time aircraft and airflow simulator
+Design plan for review  |  Draft 2  |  15 December 2026
+
+Changes from Draft 1: product focus made an explicit first decision;
+scope split into a committed core and later research; added contact and
+crashes, multibody mechanics, flight-controller strategy, propwash and
+vortex ring state, low-Reynolds and 360-degree airfoil data, rotor time
+stepping, licensing, staffing and schedule; latency target tied to a
+renderer comparison.
+
+
+1. WHAT WE'RE BUILDING
+======================
+
+Design an airfoil, see how it behaves in a wind tunnel, build an aircraft
+from it, then fly that same model on a monitor or in VR.
+
+The priority is the most accurate flight behavior we can sustain at low
+latency. When computing resources run short, reduce airflow detail first.
+Keep the controls responsive and make any loss of accuracy visible.
+
+The first proof is simple. Take one airfoil and use it in a fixed wing,
+a powered propeller and a freely turning rotor. Change the shape once and
+see the consequences in all three. The user never picks an aircraft type:
+forces come from geometry, motion and surrounding air. Internally, solvers
+may differ by component (a lifting line for wings, disk-averaged blade
+elements for small rotors), but every one consumes the same airfoil data
+and the same local airflow.
+
+The first release will target rigid, subsonic aircraft. Users can supply
+new airfoil shapes, dimensions, mass properties, joints and controls.
+An arbitrary CAD mesh alone cannot tell us how a machine is built or
+how accurately we can predict its flight.
+
+Who it is for
+
+  Two audiences want different things. FPV pilots judge by feel: rate
+  response, propwash, crashes, latency. Designers judge by numbers: trim,
+  static margin, error against measured data. Both are served by the same
+  core, but the first public prototype must lead with one. This is the
+  first decision in section 7.
+
+Committed core and later research
+
+  Committed: airfoil analysis, fixed wings, propellers and multirotors,
+  gliders, flat-screen flight, validation tooling.
+  Later research, started only after the core is validated: GPU vortex
+  wakes, autogyros, helicopters, tiltrotors, immersive VR.
+
+
+2. DESIGN, ANALYZE, FLY
+=======================
+
+DESIGN
+
+  Draw an airfoil, generate a standard profile or import coordinates.
+  Specify profiles at stations along a wing or blade. Vary chord, twist,
+  sweep and orientation between stations. Add bodies, hinges, motors,
+  shafts, batteries, control surfaces, landing gear and other components.
+
+  Calculate mass, center of gravity (CG) and rotational inertia from
+  component placement. Account for drag from exposed hardware as well as
+  wings and bodies. Moving parts are separate bodies in the mechanics
+  model (section 3), so CG and inertia follow them automatically.
+
+ANALYZE
+
+  Start in a 2D wind tunnel. Vary airspeed, angle of attack, Reynolds
+  number and airfoil shape. Plot lift, drag and pitching moment. Show
+  pressure or flow detail only when the selected solver actually computes it.
+
+  In the 3D test stand, inspect forces, moments, wakes and balance.
+  Move a battery and see how CG, inertia and required trim change.
+  Display center of pressure where meaningful. For fixed wings, also
+  estimate the neutral point and static margin near a chosen flight condition.
+
+  Solve for steady flight using available control travel and power.
+  Report any remaining imbalance or control limit. Then apply a disturbance
+  to see whether the aircraft recovers or diverges. A trimmed aircraft
+  can still be unstable.
+
+FLY
+
+  Use the same force calculations in the test stand and in flight.
+  Start with a USB radio in HID joystick mode, a simple flat-screen scene
+  and recorded telemetry. Add OpenXR for PC VR after measuring latency
+  under graphics load.
+
+  Keep the flight controller separate from the airframe model, behind a
+  defined interface (sensor data in, motor and servo commands out). Fixed
+  wings may fly with no controller. Multirotors always need one; see
+  section 3.
+
+
+3. HOW THE PHYSICS WILL WORK
+============================
+
+Airfoil analysis
+
+  Generate a quick estimate for a new profile, then refine it in the
+  background. Cache curves of lift, drag and pitching moment indexed by
+  angle of attack, Reynolds number and Mach number. Record which values
+  were measured, predicted or extrapolated.
+
+  Small propellers run at roughly Re 20,000 to 100,000, where laminar
+  separation bubbles make quick predictors least reliable. Prefer measured
+  low-Reynolds data there and report the predictor's error separately for
+  that range.
+
+  Extend every polar to the full 360 degrees (for example with the Viterna
+  method), because blades in flips, descents and autorotation entry see
+  every angle. Mark the extended region as extrapolated. Allow for delayed
+  stall near the hub of rotating blades.
+
+  Flag deep stall, reversed flow and other poorly supported conditions.
+  Apply refinements between runs so a model stays consistent during flight.
+
+Three-dimensional airflow
+
+  Sample local air motion along each wing, blade and control surface.
+  Account for body motion, rotation, wind and the wakes from other surfaces.
+  Couple wing sections through a nonlinear lifting-line model so span and
+  tip vortices affect the result. Sum forces at their physical locations
+  and include each section's pitching moment.
+
+  Track pressure drag, skin friction, induced drag and interactions between
+  components. Check that each contribution is counted once. For example,
+  a deflected elevator already generates drag. Adding a blanket trim
+  penalty would count some of it twice.
+
+Rotors and time stepping
+
+  A 5-inch FPV propeller turns about 500 times per second, so a 1,000 Hz
+  step cannot follow individual blades. Small rotors use disk-averaged
+  blade-element momentum theory with a dynamic inflow model (for example
+  Pitt-Peters). Large, slow rotors with flapping blades may be resolved
+  blade by blade with extra substeps. Each rotor declares which model it uses.
+
+Unsteady effects: propwash and vortex ring state
+
+  These define how a quad feels and must exist before GPU wakes. Add
+  dynamic stall (for example Beddoes-Leishman style) for blades and wings.
+  Model descent through a rotor's own wake, including vortex ring state,
+  with an empirical inflow model first. Validate against recorded flights
+  that include sharp descents and direction reversals.
+
+Mechanics
+
+  Use a multibody solver with joints, not a single rigid body with
+  updated inertia. Spinning propellers, flapping blades, tilting nacelles
+  and moving control surfaces are bodies, so gyroscopic effects come out
+  naturally. Decide early whether to write the solver or adopt one. MuJoCo
+  (C, Apache-2.0, accepts custom forces) is the first candidate to evaluate.
+
+  Compute rotor speed from drive torque, aerodynamic torque, friction and
+  inertia. Air must be able to drive a disconnected rotor. Model motors
+  from Kv, winding resistance and no-load current, ESC behavior, battery
+  voltage sag from cell internal resistance, shafts and clutches where fitted.
+
+Contact, landing and crashes
+
+  Model ground contact for landing gear, skids and airframes, with
+  friction for takeoff and landing rolls. Detect propeller strikes and
+  model the resulting loss of thrust. Crashes are part of FPV flying and
+  must recover cleanly without destabilizing the solver. Contact can be
+  simple at first, but it is part of the committed core.
+
+Controls and flight controller
+
+  Use aerodynamic surfaces for stabilizers, elevators, rudders, flaps and
+  trim tabs. Distinguish radio trim from physical tabs and adjustable
+  stabilizers. Model actuator speed, travel and torque limits.
+
+  For multirotors, evaluate running real Betaflight through its
+  software-in-the-loop (SITL) build before writing our own controller.
+  Real controllers run at 4 to 8 kHz, faster than our physics step;
+  measure whether that difference changes the response and add substeps
+  if it does. Betaflight Blackbox logs from a real quad then give direct
+  validation data: the same setpoints in, gyro response compared.
+
+Weather, ground and wakes
+
+  Use a repeatable wind field with gusts that travel through space. Sample
+  across the aircraft so one wing can encounter a gust before the other.
+  Model ground proximity per rotor and separately for finite wings.
+  Test a quad hovering halfway over a ledge.
+
+  Begin with simplified induced flow and wake history. GPU vortex
+  particles for persistent wakes are later research (section 1).
+  Investigate a local fluid grid near obstacles only if tests expose
+  errors worth the extra computing cost.
+
+
+4. BUILD ORDER AND EVIDENCE REQUIRED
+====================================
+
+Stages 1 to 4 are the committed core. Stages 5 and 6 are research and
+may be cut or reordered based on what stages 1 to 4 show.
+
+The order of stages 1 to 3 depends on the product decision in section 7.
+Designer-first follows the order below. FPV-first moves the quad work
+(stages 3 and 4) ahead of the glider, using measured propeller data
+from day one.
+
+1  Airfoil wind tunnel and timing tests
+   Import a measured airfoil and a custom shape. Compare predictions with
+   wind-tunnel data at matching Reynolds number and conditions, including
+   the low-Reynolds range. Publish error by operating range and show where
+   predictions fail. Benchmark input and display latency in a minimal
+   scene with each candidate renderer before committing to one.
+
+2  Wing, balance and glider
+   Verify free fall, inertia, joints and force application with simple
+   known cases. Test wings of different spans using one profile. Move the
+   CG, trim a glider for a steady descent and measure its response to a
+   pitch disturbance. Land it on the ground contact model.
+
+3  Powered and free rotors
+   Compare thrust and torque with measured propeller data and with our own
+   thrust-stand data for the reference motor and propeller. Disconnect the
+   drive and verify energy balance during spin-down and wind-driven rotation.
+
+4  First flyable aircraft
+   Fly a powered fixed wing and an FPV quad using the same core. Test radio
+   response, gusts, partial ground effect, propwash, rapid descents and
+   crashes. Run the quad on Betaflight SITL if the evaluation succeeds.
+   Compare quad rate response with Blackbox logs from the reference quad.
+   Reserve separate flights for validation.
+
+5  Research: GPU wakes and CPU fallback
+   Replay identical inputs and wind on both paths. Compare forces, aircraft
+   response and latency during wake crossings and rapid descents. Deliberately
+   overload the GPU and verify that the flight loop keeps running without
+   a sudden force jump. Document any conditions the fallback cannot reproduce.
+
+6  Research: advanced aircraft and VR
+   Test a rotor in controlled airflow before a complete autogyro. Then
+   validate an autogyro in sustained autorotation, a helicopter in hover
+   and a tiltrotor through transition. Check how rotor wash changes wing
+   loads. Test VR goggles mode first, then optional immersive stereo.
+   Track each aircraft's validated operating range separately.
+
+
+5. PERFORMANCE AND TECHNOLOGY
+=============================
+
+Proposed baseline, subject to measurements
+
+  - Standalone C++20 core, CMake builds, SI units and double-precision
+    multibody calculations. Python for analysis and automated comparisons.
+  - Windows first. Keep the core portable and runnable without graphics.
+  - Run physics on its own thread at a fixed step. The renderer reads the
+    latest state and never blocks the physics loop.
+  - Renderer: compare Unreal Engine against a lightweight custom Vulkan
+    renderer in stage 1. Unreal normally buffers frames between input and
+    display, which may conflict with the latency goal below. Choose on
+    measured latency, not features. Evaluate Vulkan Compute for GPU work
+    either way. Use the current PC for fallback checks only.
+  - Start with a 1,000 Hz fixed physics step. Compare against smaller
+    steps to find where results converge. Give large rotors and controllers
+    additional substeps when needed. Keep rendering independent.
+  - Measure GPU result age. When wake data becomes stale, transition
+    smoothly to the simpler model. Never wait indefinitely for the GPU.
+
+Initial test goals, not measured results
+
+  - Sustain 144 frames per second on a monitor and 90 in PC VR on agreed
+    reference hardware. Report missed frames and physics deadlines.
+  - Stick-to-screen delay: provisional goal under 15 ms median on a
+    high-refresh monitor, measured with a direct input marker; record the
+    99th percentile too. Before fixing the goal, measure the latency of
+    real FPV video systems. Matching or beating real goggles may be enough,
+    and the final number should say why it was chosen.
+  - Include radio polling in the budget: measure the USB HID report rate
+    of each reference radio.
+  - Measure actual aircraft response separately to preserve motor lag.
+  - Measure VR head-motion latency separately from radio response.
+  - Save aircraft geometry, model version, control inputs, weather seed
+    and timing data with each test so comparisons can be repeated.
+
+
+6. LICENSING
+============
+
+  - XFOIL is GPL. Linking it into a distributed product would place that
+    product under the GPL. Either run it as a separate process, use it
+    only for internal comparison, or rely on permissively licensed tools.
+    Get legal confirmation before release.
+  - NeuralFoil, MuJoCo, OpenFAST and Betaflight each have their own
+    licenses; record each one and how we use it. Betaflight is GPL, so
+    run it as a separate SITL process rather than linking it.
+  - Check the terms for using and redistributing the UIUC airfoil and
+    propeller data.
+  - FLOWUnsteady is written in Julia. Use it as a reference and source of
+    comparison results, not as an embedded component.
+  - Decide whether FPVd itself is open source. That decision affects
+    every item above and whether validation results are published openly.
+
+
+7. DECISIONS STILL OPEN
+=======================
+
+  - Product focus (decide first): should the first public prototype lead
+    with FPV flight feel or with the design and analysis tools?
+      FPV-first: a quad with blade-element props, Betaflight SITL and
+      Blackbox validation. Flyable sooner; validation data is cheap.
+      Designer-first: the airfoil wind tunnel described below.
+  - Who is building this, and over what time frame? Set a staffing
+    assumption and a target date for each committed stage.
+  - Which desktop GPU, monitor, USB radio and VR headset should define
+    our performance tests?
+  - Which physical aircraft and measured data can we use for validation?
+    At minimum: one reference quad with measured mass and inertia, a
+    thrust stand for its motor and propeller, and Blackbox logging.
+  - How much error is acceptable in lift, drag, trim, rotor torque and
+    pilot response? Set tolerances before tuning against validation data.
+  - Write our own multibody solver or adopt one such as MuJoCo?
+  - Is FPVd open source? (See section 6.)
+
+Recommended first deliverable
+
+  Depends on the product decision.
+  Designer-first: a small interactive airfoil wind tunnel with a measured
+  reference case, a custom profile, low-Reynolds error plots and a latency
+  report comparing candidate renderers.
+  FPV-first: a quad on a thrust-stand-calibrated propeller model, flown
+  through Betaflight SITL, with rate response compared against Blackbox
+  logs and the same latency report.
+  Either way, use the results to decide how much of the airflow model can
+  run live.
+
+
+8. TECHNICAL REFERENCES
+=======================
+
+Measured airfoil and propeller data from the University of Illinois
+https://m-selig.ae.illinois.edu/pd.html
+https://m-selig.ae.illinois.edu/props/propDB.html
+
+Candidate airfoil tools for quick estimates and background analysis
+https://github.com/peterdsharpe/NeuralFoil
+https://archive.aoe.vt.edu/mason/Mason_f/XFOILman.pdf
+
+Section-based aerodynamics and vortex wake modeling
+https://openfast.readthedocs.io/en/main/source/user/aerodyn/introduction.html
+https://flow.byu.edu/FLOWUnsteady/
+
+Experimental results for partial ground effect on multirotors
+https://onlinelibrary.wiley.com/doi/10.1155/2017/1823056
+
+Candidate multibody solver and flight-controller software
+https://github.com/google-deepmind/mujoco
+https://github.com/betaflight/betaflight
+
+Links carried over from Draft 1 have not been rechecked for this draft.

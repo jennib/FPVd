@@ -1,0 +1,329 @@
+FPVd  /  Real-time aircraft and airflow simulator
+Design plan for review  |  Draft 3  |  15 December 2026
+
+
+1. DIRECTION
+============
+
+Build a simulator for designing and flying aircraft. A designer can edit
+an airfoil, test it in a wind tunnel, install it on a wing or rotor, and
+fly the resulting aircraft. The test stand and flight modes use the same
+forces, moments and physical limits.
+
+The first prototype will focus on design and analysis. Start measuring
+latency at the same time. A model that takes too long to respond cannot
+meet our flight requirement, however accurate its offline results are.
+
+The central test is to use one airfoil on a fixed wing, a powered propeller
+and a freely turning rotor. Change the profile, rebuild its aerodynamic
+data once, and measure the effect in all three applications. The same
+profile can experience very different airspeeds and angles along a blade.
+Each component must evaluate the conditions it actually encounters.
+
+First flight milestone
+
+  Rigid subsonic airframes, articulated controls, a glider, a powered
+  airplane and an FPV quad. Include a USB radio, flat-screen flight,
+  ground contact, gusts, ground effect, basic wake interaction and replay.
+
+Longer-term goals
+
+  Autogyros, helicopters, tiltrotors, persistent GPU wakes and PC VR.
+  Test the risky parts early, especially free rotor motion and GPU timing.
+  Validate each aircraft over a stated range before claiming support.
+  Flexible structures, transonic flow and automatic interpretation of
+  arbitrary CAD assemblies remain outside the first release.
+
+
+2. FIRST PROTOTYPE  /  INTERACTIVE AIRFOIL WIND TUNNEL
+======================================================
+
+The user imports a coordinate file, changes the shape, and sweeps angle
+of attack and airspeed. Plot lift, drag and pitching moment coefficients
+beside experimental results. Show where the predictions are weakest.
+Only display pressure contours or streamlines if a solver computes them.
+
+Proposed reference test
+
+  Use the Eppler E387 airfoil from the UIUC low-speed wind-tunnel tests
+  [1]. Begin with clean-surface data at Reynolds number 200,000. Reserve
+  the 100,000 case for an independent check after freezing the settings.
+  Keep roughness, transition assumptions, geometry and moment reference
+  consistent. Report any differences from the test configuration.
+
+  Make a second, custom profile by changing the camber. Verify that the
+  results update and that restoring the original profile reproduces the
+  original curves. This verifies editing and caching. It cannot establish
+  accuracy for an unmeasured shape.
+
+Completion criteria
+
+  [ ] Load, edit, save and reload both profiles. Reject invalid geometry
+      with an explanation and preserve the last usable profile.
+  [ ] Generate a quick estimate without blocking interaction. Run a more
+      detailed analysis in the background and show the differences.
+  [ ] Overlay predictions and measurements. Report mean and worst absolute
+      errors for lift, drag and moment, plus stall-angle error where the
+      data support it. Separate attached flow from near-stall results.
+  [ ] Document missing points, extrapolation and solver failures. Set
+      numerical error limits from measurement uncertainty and intended use
+      before scoring the reserved case. Record failures without retuning
+      against that case.
+  [ ] Export a reproducible test case, plots and timing report. Include
+      the cost of querying the cached model in the flight loop separately
+      from the time spent generating the curves.
+
+Decision after the test
+
+  Use the fastest method that meets the agreed error limits in each tested
+  range. If no method passes, narrow the supported range or revise the
+  model. Agreement between two predictors alone does not establish accuracy.
+
+
+3. SIMULATION DESIGN
+====================
+
+One interface for aerodynamic components
+
+  Every solver receives geometry, motion, control positions, the local
+  air state and elapsed simulation time. It returns forces, application
+  points, moments, wake contributions and limits on result validity.
+  Keep time-dependent states such as inflow with the component that owns
+  them. Define axes, units, moment references and torque signs once.
+
+  Use dedicated solvers where the physics warrants it. A fixed wing and
+  a rotating blade can share airfoil data while treating their wakes
+  differently. Users should never need an aircraft-type switch to make
+  a new arrangement fly.
+
+Airfoil data and wings
+
+  Import coordinates, generate standard profiles or edit custom shapes.
+  Vary chord, twist, sweep and profile along each lifting surface. Cache
+  curves by geometry, control deflection, Reynolds number, Mach number,
+  surface condition and solver version. Pin the chosen data for each run.
+
+  Evaluate NeuralFoil for quick estimates and XFOIL for comparison [2].
+  Preserve the source of each value. Mark measured, predicted and
+  extrapolated regions explicitly. A full 360-degree table can keep a
+  solver running through reversed flow. It cannot establish that deep
+  stall, autorotation or rapidly changing flow is modeled correctly.
+
+  Start with nonlinear lifting-line calculations for finite wings.
+  Include body drag, skin friction, induced drag and component interference
+  where supported. Account for each effect once. For example, include
+  drag caused by elevator deflection in the surface calculation and avoid
+  a second generic trim penalty.
+
+Mass, balance and controls
+
+  Calculate center of gravity (CG) and the inertia tensor from component
+  masses and placement. Apply distributed loads with their pitching
+  moments. Display center of pressure only where it is well defined.
+
+  Model stabilizers, elevators, rudders, ailerons, flaps and trim tabs.
+  Distinguish radio offsets from physical trim tabs and adjustable
+  stabilizers. Give actuators finite travel, speed and torque.
+
+  Solve for steady flight at a requested condition. Report control limits
+  and residual forces or moments when no solution is found. For fixed
+  wings, estimate neutral point and static margin near that condition.
+  Disturb the aircraft after trimming to test its actual stability.
+
+  Use separate moving bodies when their inertia or joint reactions matter.
+  Represent lighter controls with prescribed motion when that approximation
+  passes comparison tests. Evaluate MuJoCo [3] against a simple rigid-body
+  reference before committing to a full multibody solver.
+
+Rotors, propulsion and control
+
+  Integrate rotor speed from drive torque, aerodynamic torque, friction
+  and inertia. Allow air to drive a disconnected rotor. Include reaction
+  torque, gyroscopic effects, motor response, ESC behavior and battery sag.
+
+  At 30,000 RPM a 1,000 Hz step gives two samples per revolution. Start
+  with azimuth-averaged blade loads and dynamic inflow for fast propellers.
+  Retain spatial variation for asymmetric loading. Use individual blades
+  and smaller steps when flapping, cyclic pitch or wake encounters require
+  them. Choose the resolution by comparing results as the step shrinks.
+
+  Keep the flight controller separate. Provide sensor samples and stick
+  commands with timestamps. Receive motor and servo commands. Evaluate
+  Betaflight software-in-the-loop [4] for the quad. Measure controller
+  scheduling and sensor delay separately from mechanical response.
+
+Wind, wakes and contact
+
+  Generate a repeatable wind field with gusts that move across the aircraft.
+  Sample each section locally. Model ground effect per rotor and separately
+  for finite wings. Test partial ground effect over a ledge [5].
+
+  Begin with dynamic inflow and short wake history. Test rapid descents,
+  thrust changes and wake crossings. Add detailed dynamic stall and vortex
+  ring state models when test data show the need and allow validation.
+  Avoid counting the same induced velocity in both rotor and wake solvers.
+
+  Model landing gear, skid and airframe contact, friction, propeller
+  strikes and loss of thrust. Test that a crash and reset clear stale
+  controller, contact and wake state.
+
+
+4. BUILD ORDER AND TESTS
+========================
+
+Phase 0  Architecture and performance
+  Define the component interface and record a baseline for CPU and GPU
+  calculations. Time the same batch of airflow queries on both paths,
+  including transfers, queueing and result age under graphics load.
+  Identify when the GPU actually saves time.
+
+Phase 1  Airfoil wind tunnel
+  Deliver the interactive prototype and evidence listed in section 2.
+  In parallel, compare a minimal Unreal scene and a lightweight Vulkan
+  renderer at equal resolution, refresh rate and comparable visual load.
+  Use a test marker driven by radio input to measure visible response.
+
+Phase 2  Three-dimensional surfaces
+  Fit the same profile to two wings of different spans. Compare lift,
+  induced drag and pitching moment with an independent reference.
+  Refine the number of sections until the results converge.
+
+Phase 3  Mechanics and balance
+  Verify free fall, torque about a known axis, a hinged mass and landing
+  contact. Move a battery and check CG and inertia by hand. Trim a glider
+  for steady descent, perturb it and measure its pitch response.
+
+Phase 4  Powered and free rotors
+  Compare propeller thrust and torque with UIUC measurements [6] for a
+  matched propeller. Record any unknown blade geometry. Check spin-down
+  and wind-driven rotation on a separate rig. Repeat the shared-airfoil
+  test from section 1. Check the target FPV motor and propeller against
+  their own data before drawing conclusions about quad flight.
+
+Phase 5  Weather and ground effects
+  Replay a gust across one wing first. Move a hovering quad across a ledge.
+  Compare the direction, timing and magnitude of changes in force and
+  moment. Repeat with wake interaction disabled to isolate its contribution.
+
+Phase 6  Complete aircraft and analysis
+  Assemble the glider, powered airplane and quad from components. Test
+  trim limits, actuator saturation and changes in loading. Save each
+  configuration for repeatable tests before enabling pilot control.
+
+Phase 7  Real-time flight
+  Fly on a monitor with a USB radio. Test takeoff, landing, rapid descent,
+  propwash, crashes and reset. Compare quad setpoints, motor output and
+  gyro response with Blackbox logs [4]. Use separate flights for tuning
+  and validation. Check translation against an independent position or
+  velocity measurement where available.
+
+Phase 8  Advanced airflow, aircraft and VR
+  Compare GPU vortex wakes [7] against the CPU approximation. Overload
+  the GPU deliberately and measure changes in forces and latency. Consider
+  local grid-based airflow around obstacles only for demonstrated gaps.
+  Validate autogyro autorotation, helicopter hover and tiltrotor transition
+  independently. Test OpenXR goggles mode before immersive stereo.
+  VR can proceed once the flight timing tests pass, independently of CFD.
+
+
+5. TIMING AND VALIDATION RULES
+==============================
+
+Proposed implementation
+
+  Standalone C++20 core, CMake, SI units and double-precision mechanics.
+  Windows first, with portable tests that run without rendering. Python
+  for analysis. Evaluate Vulkan Compute for cross-vendor acceleration.
+  Use the current PC for development and fallback checks only.
+
+  Start the physics loop at a fixed 1 ms step. Timestamp inputs and give
+  controllers and mechanical subsystems smaller steps as testing warrants.
+  Rendering reads the latest complete state without holding up physics.
+  Keep a CPU path available. If GPU wake results become stale, transition
+  to bounded CPU estimates, record the event and flag reduced accuracy.
+
+Provisional performance targets
+
+  - 144 frames per second on a monitor and 90 in PC VR on reference hardware.
+  - Under 15 ms median from physical stick movement to a visible test marker
+    on a high-refresh monitor. Include USB polling and display scanout.
+  - Report 99th-percentile delay, frame misses, physics deadline misses and
+    worst wake-data age under load. Set tail-latency limits before choosing
+    a renderer. A good median alone cannot establish responsiveness.
+  - Measure aircraft response and VR head-motion latency separately.
+    Add optional radio or video delay only after measuring the baseline.
+
+These are design targets. No simulator performance has been measured yet.
+
+Checks at every phase
+
+  Convergence      Halve the timestep and refine surface or wake resolution
+                   independently. Record how much each result changes.
+  Conservation     Test momentum and energy in isolated cases. In powered
+                   or dissipative cases account for work, losses and
+                   exchanges with the air and ground.
+  Uncertainty      Report error by operating condition. Distinguish
+                   missing evidence from a failed test.
+  Regression       Replay saved cases after every solver change. Compare
+                   forces, moments, trajectory and runtime against agreed
+                   tolerances. Preserve failed cases for future tests.
+  Reproduction     Save geometry, settings, software versions, inputs,
+                   weather seed, hardware, timing and fallback events.
+
+
+6. DECISIONS AND DEPENDENCIES
+=============================
+
+Open-source distribution
+  FPVd may be released as open source. The project license is still
+  undecided. Evaluate license compatibility when selecting the renderer,
+  physics libraries and flight-controller integrations.
+
+Before benchmarking
+  Select the target desktop CPU, GPU, display and radio. Record workload,
+  graphics settings and test duration. Choose the headset before VR tests.
+
+Before tuning
+  Freeze error tolerances and independent cases for each claim. Identify
+  who can supply measured mass, inertia, propulsion data and flight logs.
+  Start with public data where it covers the intended operating conditions.
+
+Before committing to a schedule
+  Establish staffing, available test equipment and budget. Estimate the
+  next milestone after timing the first prototype. No dates are assumed.
+
+Before packaging
+  Choose the project license and document how to build FPVd from source.
+  Record versions, licenses, attribution and redistribution terms for
+  third-party code, assets and data. Review XFOIL, Betaflight, the
+  renderer, solver libraries and UIUC data separately.
+
+
+7. REFERENCE MATERIAL
+=====================
+
+[1] UIUC low-speed airfoil measurements and E387 report, figures 5.3-5.6
+    https://m-selig.ae.illinois.edu/pd.html
+    https://m-selig.ae.illinois.edu/uiuc_lsat/vol4/NREL-SR-500-34515.pdf
+
+[2] Candidate airfoil predictors
+    https://github.com/peterdsharpe/NeuralFoil
+    https://archive.aoe.vt.edu/mason/Mason_f/XFOILman.pdf
+
+[3] Candidate multibody solver
+    https://github.com/google-deepmind/mujoco
+
+[4] Betaflight simulation and flight records
+    https://betaflight.com/docs/development/SITL
+    https://betaflight.com/app/blackbox
+
+[5] Experimental multirotor ground effect and partial ground effect
+    https://onlinelibrary.wiley.com/doi/10.1155/2017/1823056
+
+[6] UIUC propeller performance measurements
+    https://m-selig.ae.illinois.edu/props/propDB.html
+    https://m-selig.ae.illinois.edu/props/volume-4/propDB-volume-4.html
+
+[7] Section aerodynamics, induced flow and vortex wake modeling
+    https://openfast.readthedocs.io/en/main/source/user/aerodyn/introduction.html
+    https://flow.byu.edu/FLOWUnsteady/

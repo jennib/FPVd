@@ -1,0 +1,246 @@
+FPVd  /  FPV drone simulator
+Reviewed development plan  |  Revision 4  |  15 December 2026
+Status  |  Proposed design. Implementation and benchmarks are pending.
+
+
+1. THE FLIGHT WE WANT TO DELIVER
+================================
+
+Plug in a radio, load a familiar Betaflight tune and take off in a real
+landscape. Pitch forward, cut throttle and carry momentum over a roof.
+Dive, recover through disturbed air, then fly a tight gap. Land, change
+the tune and repeat the same route to feel and measure the difference.
+
+The first priority is credible flight physics with consistently low
+stick-to-screen latency. If a scene is too expensive, reduce visual
+effects and distant detail before compromising flight timing or nearby
+collision accuracy.
+
+First playable build
+
+  - One 5-inch freestyle quad, Acro mode, USB radio and instant reset.
+  - One simple practice field with a measured gap, a ledge and a landing
+    pad. Get the quad flying before building a large environment.
+  - Adjustable camera angle and field of view, motor audio tied to RPM,
+    a minimal on-screen display and flight recording.
+  - A way to save, change and compare tunes. Test actual Betaflight early.
+
+First public milestone
+
+  Fly the same quad across a continuous, realistic region based on a real
+  location. Demonstrate repeatable tuning changes, propwash recovery,
+  reliable close-range collisions and low latency under scenery load.
+  Publish the measured results and known limitations with the build.
+
+Scope boundary
+
+  This replaces the general aircraft design plans in Archive. Leave out
+  the airfoil editor, virtual wind tunnel, fixed-wing aircraft, full fluid
+  simulation and global scenery service. Defer multiplayer, additional
+  quad classes, elaborate damage and VR until the core flight tests pass.
+
+
+2. TWO EARLY PROTOTYPES
+========================
+
+A. Flight and tuning
+
+  Run the quad in a simple scene. Establish radio timing, throttle
+  response, momentum and rotational behavior. Connect Betaflight and
+  compare two saved tunes. Record a repeatable stick sequence and use
+  it to compare changes without relying on pilot memory.
+
+  Decision criteria
+  - The same recorded inputs produce consistent results at different
+    rendering rates. Slowing the renderer does not slow simulated time.
+  - Changing rates affects commanded rotation. Changing a controller
+    gain affects the measured response, with the airframe held constant.
+  - The controller and renderer each have measured timing costs.
+
+B. Real-world scenery and contact
+
+  Choose one US location with suitable elevation, imagery and map data.
+  Build a detailed 2 x 2 km test area. Include trees, open ground,
+  buildings and a purpose-built freestyle course with known clearances.
+  Use a recorded camera path until the flight prototype is ready.
+
+  Decision criteria
+  - A pilot can distinguish openings at speed. Contact matches the
+    visible edges in repeatable clearance and deliberate contact tests.
+  - Rapid turns and crossings between scenery tiles cause no missing
+    collision surfaces. Log frame stalls and tile load times.
+  - The region works offline after installation. Every source has a
+    recorded origin, date, license and redistribution status.
+
+Combine the prototypes on the same test route. Expand toward a 5 x 5 km
+pilot region only after this combined build passes the flight, collision
+and timing tests. Both sizes are proposed starting points. Larger regions
+depend on measured storage, streaming performance and scenery quality.
+
+
+3. FLIGHT MODEL AND BETAFLIGHT
+===============================
+
+Airframe and propulsion
+
+  Use a six-degree-of-freedom rigid body with measured mass, center of
+  gravity, inertia, motor locations and camera angle. Apply forces at
+  their physical locations. Model drag by orientation and airspeed.
+  Avoid artificial speed caps and arbitrary damping.
+
+  Track each motor's speed, acceleration, braking, thrust and reaction
+  torque. Use measured propeller data where available. Account for
+  changes in airflow, motor limits, battery voltage sag and recovery.
+  Verify performance against the actual motor and propeller combination
+  before treating it as a calibrated model.
+
+Propwash, ground and wind
+
+  Start with a CPU model that tracks how rotor airflow changes over time.
+  Retain a short history of disturbed air and sample it at each rotor.
+  Let uneven rotor loading and controller response produce the disturbance.
+  A camera shake effect cannot validate propwash.
+
+  Model ground proximity separately for each rotor, including partial
+  ground effect over a ledge. Give gusts a position, direction, size and
+  duration so the same wind can be replayed. Test more detailed GPU wakes
+  only if the simpler model misses measured behavior. Keep a CPU fallback.
+
+Controller and tuning
+
+  Test Betaflight software-in-the-loop (SITL) with the Betaflight App.
+  Keep the flight controller independent of the simulated quad. Send
+  timestamped radio and sensor samples in and read motor commands back.
+  Pin firmware and configuration versions for every comparison.
+
+  First verify connection, save, reboot and readback. Start with rates,
+  expo, PID gains and feedforward. Add filters, dynamic idle and other
+  features only as the required gyro, RPM and motor feedback is modeled.
+  Show which settings work, which are approximate and which are missing.
+
+  If SITL timing or compatibility fails, keep the basic quad flyable with
+  a clearly labeled native controller. Reassess Betaflight integration
+  before public release. Matching the settings screen alone is insufficient.
+
+
+4. WORLD, GRAPHICS AND COLLISIONS
+=================================
+
+  Unreal Engine 5 is the leading renderer, subject to latency and license
+  checks. Keep flight physics in an independent C++ library. Microsoft
+  Flight Simulator is outside the baseline because we could not establish
+  reliable access to detailed scenery contact for external physics.
+
+  Use USGS 3DEP elevation or lidar where available, USDA NAIP aerial
+  imagery for ground coverage, and OpenStreetMap for roads and building
+  footprints. Generate missing local detail with materials, vegetation,
+  facades and props. Identify which features are reconstructed. Real
+  geography does not guarantee exact buildings or flyable openings.
+
+  Start with locally generated scenery tiles. Evaluate Unreal World
+  Partition for streaming and Cesium for Unreal if geographic placement
+  justifies it. Avoid mandatory paid imagery or streaming subscriptions.
+  Preserve source credits with each region and budget storage and hosting
+  separately from data acquisition.
+
+  Build visible geometry and collision shapes from the same local layout.
+  Keep nearby collision data resident through changes in visual detail.
+  Sweep the frame and propeller envelopes between positions to catch thin
+  obstacles. Distinguish rotor strikes, frame contact and landing friction.
+  Test instant reset after a crash, including motor, controller and wake
+  state. Show collision outlines in a developer view.
+
+  Prioritize surface detail at FPV distance, accurate scale, natural light
+  and clear motion. Offer a clean, low-delay camera first. Add optional
+  lens distortion, analog or digital video effects and simulated link delay
+  only after measuring the clean baseline.
+
+
+5. PERFORMANCE AND VALIDATION
+==============================
+
+  Windows PC first. Use C++20, CMake and SI units for a simulation core
+  that also runs without graphics. Use Python for log analysis. Keep a
+  separate fixed-step physics loop. Render the latest complete state.
+  Use this PC for development and fallback testing only.
+
+  Proposed starting targets on a reference gaming desktop
+
+  Physics           1,000 Hz. Halve the timestep and compare results.
+                    Use averaged propeller loads at this rate. Give the
+                    flight controller and sensors their own timing.
+  Flat screen       Sustain 144 real frames per second on the test route.
+  Input delay       Under 15 ms median and 25 ms at the 99th percentile
+                    from physical stick movement to a visible test marker.
+  Later PC VR       Test OpenXR at 90 frames per second. Start with a
+                    virtual FPV display and measure head tracking separately.
+
+  These are engineering targets, not benchmark results. Record hardware,
+  resolution, graphics settings, radio report rate and test duration.
+  Use high-speed video or equivalent hardware to capture the complete
+  input-to-display path. Measure actual aircraft motion separately so
+  realistic motor and controller lag remains in the model.
+
+  Test                         Evidence to collect
+  ---------------------------  ------------------------------------------
+  Throttle cut and coast       Velocity decay and trajectory versus time
+  Punch-out and recovery       RPM, vertical acceleration and voltage sag
+  Roll start and stop          Setpoint, gyro rate, overshoot and settling
+  Rapid descent and reversal   Gyro disturbance and recovery for two tunes
+  Hover crossing a ledge       Change in roll moment and motor response
+  Gap, landing and strike      Measured clearance, contact and reset state
+  Fast flight into new tiles   Frame times, input delay and missed steps
+
+  Compare Blackbox logs from a reference quad with simulated logs. Use
+  separate flights for calibration and validation. Gyro agreement alone
+  cannot establish momentum. Use independent speed or position evidence
+  for coast tests. Mark any result without a reference as unverified.
+
+  Set acceptable errors from reference data quality before tuning. Save
+  the quad, firmware, tune, inputs, initial state, wind seed and software
+  version with every run. Repeat the tests after changes to physics,
+  controller integration, rendering or scenery.
+
+
+6. DECISIONS BEFORE RELEASE
+============================
+
+  - Select the reference desktop, GPU, monitor, radio, quad and test site.
+    Start timing and replay work with provisional hardware and public data.
+  - Confirm which Betaflight settings have been demonstrated end to end.
+    Report physical-model error separately from controller timing error.
+  - Open-source distribution is acceptable. Choose a compatible project
+    license after reviewing Unreal, Betaflight and map-data obligations.
+    Check the exact integration and packaging before distributing binaries.
+    Keep code, third-party assets and scenery licenses documented separately.
+  - Estimate schedule and costs from both prototypes. No launch date,
+    guaranteed global coverage or recurring subscription is assumed.
+
+First development task
+
+  Build a minimal USB input, timestamp, replay and display test. Use it
+  to establish the latency floor and test the Betaflight connection before
+  spending time on art or a large map.
+
+
+7. TECHNICAL REFERENCES
+=======================
+
+  Betaflight integration and flight logs
+  https://betaflight.com/docs/development/SITL
+  https://betaflight.com/app/blackbox
+  https://github.com/betaflight/betaflight
+
+  Propeller measurements and partial ground effect
+  https://m-selig.ae.illinois.edu/props/propDB.html
+  https://onlinelibrary.wiley.com/doi/10.1155/2017/1823056
+
+  Terrain, imagery and mapping terms
+  https://www.usgs.gov/3d-elevation-program
+  https://developers.google.com/earth-engine/datasets/catalog/USDA_NAIP_DOQQ
+  https://www.openstreetmap.org/copyright/en
+
+  Rendering, geographic tools and licensing
+  https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
+  https://cesium.com/learn/unreal/unreal-faq/
+  https://www.unrealengine.com/eula/unreal

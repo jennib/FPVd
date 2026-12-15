@@ -141,18 +141,22 @@ void Quad::step(Sticks s) {
         speed+=(command-speed)*(1.-std::exp(-dt/tau));
         f[i]=peakThrust*square(speed);
     }
-    airflow(f);
+    Vec drag{}, dragMoment{};
+    airflow(f,drag,dragMoment);
     const double thrust=f[0]+f[1]+f[2]+f[3];
     Vec torque{arm*(-f[0]-f[1]+f[2]+f[3]),arm*(f[0]-f[1]-f[2]+f[3]),
                yawArm*(f[0]-f[1]+f[2]-f[3])};
-    torque=torque-rates.cross({rates.x*inertia.x,rates.y*inertia.y,rates.z*inertia.z});
+    torque=torque+dragMoment-rates.cross({rates.x*inertia.x,rates.y*inertia.y,rates.z*inertia.z});
     rates=rates+Vec{torque.x/inertia.x,torque.y/inertia.y,torque.z/inertia.z}*dt;
     attitude.advance(rates,dt);
-    auto drag=[](double v,double area) {return -.5*1.225*area*v*std::abs(v);};
-    Vec force=attitude.rotate({drag(local.x,.016),drag(local.y,.022),
-                               drag(local.z,.045)-thrust});
+    const Vec force=attitude.rotate(drag-Vec{0,0,thrust});
     const auto previous=position;
+    // Static friction holds a parked quad in wind until the horizontal
+    // load exceeds the available ground reaction or the quad lifts.
+    const bool parked=grounded && position.z>=-radius && velocity.dot(velocity)<1e-10 &&
+        std::hypot(force.x,force.y)<.6*(mass*gravity+force.z);
     velocity=velocity+(force*(1./mass)+Vec{0,0,gravity})*dt;
+    if (parked) velocity.x=velocity.y=0;
     position=position+velocity*dt;
     grounded=position.z>=-radius;
     if (grounded) {

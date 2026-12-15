@@ -44,6 +44,14 @@ inline constexpr Mapping defaultMapping{3,1,2,6};
 Sticks mapInput(const Axes& values, const Mapping& mapping);
 
 using Rotors = std::array<double,4>;
+struct Wind {
+    enum class Mode { Calm, Steady, Gusts };
+    Mode mode=Mode::Calm;
+    unsigned heading=90; // degrees blowing toward, clockwise from launch heading
+    unsigned seed=1;
+    Vec sample(Vec position,double seconds) const;
+};
+
 struct FlightState {
     static constexpr double dt = 0.001;
     static constexpr double radius = 0.145;
@@ -54,6 +62,8 @@ struct FlightState {
     static constexpr double peakThrust = 11.5; // per motor at full voltage
     static constexpr double hover = mass*gravity/(4*peakThrust);
     Vec position{0,0,-radius}, velocity{}, rates{};
+    Wind weather{};
+    Vec wind{}; // World-space air velocity at the last force evaluation.
     Attitude attitude;
     Rotors motors{}; // normalized shaft speeds
     Rotors groundGain{}, wakeLoss{}; // fractions of isolated rotor thrust
@@ -72,12 +82,14 @@ private:
     struct Wake {
         std::array<Vec,4> hubs{};
         Vec direction{};
+        Vec drift{};
         Rotors speed{};
     };
     static constexpr int emitEvery=10;
     std::array<Wake,30> wakes{};
     int nextWake{}, phase{}, active{};
-    void airflow(Rotors& thrust);
+    std::uint64_t ticks{};
+    void airflow(Rotors& thrust, Vec& drag, Vec& moment);
 };
 
 // Fixed initial conditions and commands for side-by-side wake comparisons.

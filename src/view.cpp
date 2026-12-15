@@ -268,35 +268,69 @@ void View::Impl::hud(const Screen& s) {
     rect(w-383,h-70,w-20,h-20);
     swprintf_s(line,L"TILT  %d°     /     FOV  %d°     /     F1   HELP",s.tilt,s.fov);
     text(w-201,h-45,line);
+    const auto mode=q.weather.mode;
+    const auto speed=q.wind.norm();
+    rect(x-148,h-70,x+148,h-20);
+    if (mode==Wind::Mode::Calm) {
+        text(x,h-45,s.running ? L"WIND    /    CALM" : L"F2    Wind     /     CALM",mint);
+    } else {
+        // Project the direction of travel onto a heading-up compass.
+        const auto forward=q.attitude.rotate({1,0,0});
+        const double bearing=std::atan2(q.wind.y,q.wind.x)-std::atan2(forward.y,forward.x);
+        float dx=float(std::sin(bearing)),dy=-float(std::cos(bearing));
+        const float cx=x-119,cy=h-45;
+        auto point=[&](float along,float across=0.f) {
+            return D2D1::Point2F(cx+along*dx-across*dy,cy+along*dy+across*dx);
+        };
+        brush->SetColor(D2D1::ColorF(mint));
+        overlay->DrawLine(point(-12),point(12),brush.Get(),2.5f);
+        for (float sign : {-1.f,1.f})
+            overlay->DrawLine(point(12),point(3,sign*7),brush.Get(),2.5f);
+        swprintf_s(line,L"%s    %.1f m/s    /    %03u°",
+            mode==Wind::Mode::Gusts ? L"GUSTS" : L"STEADY",speed,q.weather.heading);
+        text(x+17,h-45,line);
+    }
+    if (!s.running && !s.help) {
+        rect(w-350,79,w-20,mode==Wind::Mode::Gusts ? 176.f : 146.f);
+        text(w-185,98,L"F2    Calm   /   Steady   /   Gusts",mint);
+        swprintf_s(line,L",   .     Toward %03u° from launch",q.weather.heading);
+        text(w-185,128,line,white,0);
+        if (mode==Wind::Mode::Gusts)
+            text(w-185,157,L"N     Gust pattern "+std::to_wstring(q.weather.seed),gold,0);
+    }
     if (s.diagnostics && !s.help) {
-        rect(20,80,325,360);
+        rect(20,80,325,372);
         text(172,102,L"FLIGHT DATA     /     F5   SAVE",mint);
         const auto& u=s.sticks;
         swprintf_s(line,L"T %.2f     R %+.2f    P %+.2f    Y %+.2f",u.throttle,u.roll,u.pitch,u.yaw);
         text(172,134,line,white,0);
-        swprintf_s(line,L"Rates    %+.0f    %+.0f    %+.0f  °/s",
-                   q.rates.x*57.29578,q.rates.y*57.29578,q.rates.z*57.29578);
+        swprintf_s(line,L"Rates    %+ld    %+ld    %+ld  °/s",
+                   std::lround(q.rates.x*57.29578),std::lround(q.rates.y*57.29578),
+                   std::lround(q.rates.z*57.29578));
         text(172,162,line,white,0);
         for (int j=0;j<4;++j) {
             float l=42+j*68.f;
-            rect(l,185,l+53,237,0x405261);
-            rect(l,237-52*float(q.motors[j]),l+53,237,mint);
-            text(l+26,249,L"M"+std::to_wstring(j+1),white,0);
+            rect(l,184,l+53,225,0x405261);
+            rect(l,225-41*float(q.motors[j]),l+53,225,mint);
+            text(l+26,237,L"M"+std::to_wstring(j+1),white,0);
         }
         swprintf_s(line,L"Steps late by 1 ms or more     %u",s.late);
-        text(172,279,line,s.late ? gold : white,0);
+        text(172,266,line,s.late ? gold : white,0);
         auto airRow=[&](float yPos,const wchar_t* name,bool enabled,const Rotors& values) {
             swprintf_s(line,L"%s     %.1f    %.1f    %.1f    %.1f %%",name,
                 100*values[0],100*values[1],100*values[2],100*values[3]);
             text(172,yPos,enabled ? std::wstring(line) : std::wstring(name)+L"    OFF",
                  enabled ? mint : gold,0);
         };
-        airRow(308,L"Lift +",q.groundEffect,q.groundGain);
-        airRow(336,L"Wash -",q.propwash,q.wakeLoss);
+        airRow(294,L"Lift +",q.groundEffect,q.groundGain);
+        airRow(321,L"Wash -",q.propwash,q.wakeLoss);
+        swprintf_s(line,L"Air   %.1f m/s     /     Pattern   %u",
+                   (q.velocity-q.wind).norm(),q.weather.seed);
+        text(172,350,line,white,0);
     }
     if (!s.running || s.paused || q.crashed || s.help) {
-        const auto top=s.help ? y-168 : h-256;
-        const auto bottom=s.help ? y+168 : h-93;
+        const auto top=s.help ? y-184 : h-256;
+        const auto bottom=s.help ? y+184 : h-93;
         rect(x-337,top,x+337,bottom,navy,.94f);
         rect(x-337,top,x-332,bottom,q.crashed ? gold : mint,1);
         if (s.help) {
@@ -309,6 +343,7 @@ void View::Impl::hud(const Screen& s) {
             text(x,top+232,s.device,mint);
             text(x,top+265,L"F3   Diagnostics       F5   Pause and save the last 60 seconds",white,0);
             text(x,top+302,L"Before starting      G   Ground effect      P   Propwash      F6   Drop test",mint,0);
+            text(x,top+335,L"F2   Wind mode      ,  .   Wind direction      N   Gust pattern",white,0);
         } else {
             text(x,top+29,q.crashed ? L"Contact   /   R to reset" :
                 s.dropTest && s.elapsed>=DropTest::durationMs ? L"Drop complete   /   R to reset" :
@@ -319,7 +354,8 @@ void View::Impl::hud(const Screen& s) {
                  s.assist ? L"W / S   Climb or descend       A / D   Yaw       Arrows   Pitch and roll" :
                  L"W / S   Adjust throttle       A / D   Yaw       Arrows   Pitch and roll")
                  : s.notice,mint);
-            text(x,top+102,L"R   Reset        M   Mode        Tab   Device        F3   Data        F5   Save",white,0);
+            text(x,top+102,s.running ? L"F3   Flight data        F5   Save telemetry        F1   Help" :
+                L"R   Reset        M   Mode        Tab   Device        F3   Data        F5   Save",white,0);
             text(x,top+134,std::wstring(s.running ? L"" : L"G   ")+L"Ground effect  "+
                 (q.groundEffect ? L"ON" : L"OFF")+(s.running ? L"       " : L"       P   ")+
                 L"Propwash  "+(q.propwash ? L"ON" : L"OFF")+

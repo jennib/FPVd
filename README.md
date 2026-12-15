@@ -26,12 +26,40 @@ leaves you free to fly. **R** puts you back on the launch pad.
 | F1 / F3 | Pause for help / toggle live inputs, rates, motors and scheduling |
 | F5 | Pause and save up to 60 seconds of telemetry, including after a crash |
 | G / P | At the start screen, toggle ground effect / propwash independently |
+| F2 | At the start screen, cycle through calm, steady wind and gusts |
+| , / . | Rotate the wind direction in 45° steps before starting |
+| N | Select the next repeatable gust pattern before starting |
 | F6 | At the start screen, fly a three-second automated drop and recovery |
 | Esc | Exit |
 
 Trainer commands velocity and actively brakes. Acro commands body rates,
 with no automatic leveling or altitude hold. Start Acro at zero throttle.
 The native mixer can raise collective to maintain attitude control.
+
+### Crosswind practice
+
+Start in calm air and press **F6** for a hands-off reference flight. Note
+the final sideways drift. Press **R**, **F2**, **F6** to repeat in steady
+wind. Repeat that sequence for gusts. The reset key keeps the wind mode,
+direction and pattern, then restarts the weather clock. **F5** exports
+each run before reset. Try **N** to change the gusts.
+
+The angle is the direction the air **travels toward**, clockwise from
+the launch heading. At 0° wind moves down the course. At 90° it blows
+to the right of the launch pad. The arrow rotates relative to the
+quad's heading. The displayed speed is the local wind, including gusts.
+The numeric angle is the configured prevailing direction.
+
+Steady wind is 4 m/s. Gusts add smooth pulses on top of that base,
+with a small sideways variation. The pulses move through the field at
+6 m/s. Drag is distributed across the four hubs, and old wake segments
+drift with the air sampled when emitted. Trainer still regulates velocity
+over the ground. In Acro the pilot has to correct drift.
+
+This is a synthetic, horizontal wind field. It does not model shelter,
+building turbulence, vertical gusts or live weather. The wind test
+executable checks repeatability, opposite directions, friction on the
+pad and wake advection. Run it with `build\Release\wind_tests.exe`.
 
 ### Compare airflow effects
 
@@ -70,6 +98,9 @@ resets the run. This is strictly simulator input.
   Positive vertical velocity is down. Angular rates are radians per second.
   Motors 1 to 4 are normalized shaft speeds, front right clockwise in plan
   view. Late steps count scheduler starts at least 1 ms behind the target.
+  Wind modes 0, 1 and 2 mean calm, steady and gusts. The CSV includes
+  heading, gust seed, forward and right wind components in launch axes,
+  and airspeed in meters per second.
 - For a reproducible check, run the following from the project directory.
   A scripted Trainer pilot uses the same dynamics and course as the
   interactive window. This is a regression check, not measured flight data.
@@ -99,7 +130,7 @@ vortex ring state or interaction between the wake and obstacles. There is
 no added camera shake. These are model comparisons, not calibrated results.
 
 Mass, drag, thrust, inertia and controller parameters are estimates.
-Betaflight does not drive flight yet. Wind, individual prop strikes,
+Betaflight does not drive flight yet. Individual prop strikes,
 motor audio, geographic scenery and VR remain future work. Display updates
 use vertical sync. The desktop prototype does not establish the final
 simulator's latency or frame rate.

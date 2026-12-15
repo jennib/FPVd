@@ -39,23 +39,55 @@ double ground(Vec hub,Vec axis,double lateralSpeed2) {
 }
 }
 
-void Quad::airflow(Rotors& thrust) {
+Vec Wind::sample(Vec position,double seconds) const {
+    if (mode==Mode::Calm) return {};
+    const double theta=heading*std::numbers::pi/180.;
+    const Vec along{std::cos(theta),std::sin(theta),0};
+    if (mode==Mode::Steady) return along*4.;
+    // Smooth fronts travel downwind at 6 m/s. The seed fixes each front's
+    // width, strength and cross-flow without consuming frame-dependent RNG.
+    const Vec across{-along.y,along.x,0};
+    const double t=seconds-position.dot(along)/6.;
+    const auto index=std::floor(t/5.);
+    const double phase=t-index*5.;
+    auto random=[hash=std::uint32_t(std::int64_t(index))*0x9e3779b9u+seed*0x85ebca6bu]() mutable {
+        hash^=hash>>16; hash*=0x7feb352du; hash^=hash>>15;
+        return double(hash)/4294967296.;
+    };
+    const double start=.35+.65*random();
+    const double duration=1.5+1.4*random();
+    if (phase<=start || phase>=start+duration) return along*4.;
+    const double envelope=sq(std::sin(std::numbers::pi*(phase-start)/duration));
+    const double stripe=position.dot(across)*.38+position.z*.21+random()*6.28;
+    const double speed=(3.5+1.5*random())*(.88+.12*std::cos(stripe));
+    return along*(4+speed*envelope)+across*(1.1*envelope*std::sin(stripe));
+}
+
+void Quad::airflow(Rotors& thrust, Vec& drag, Vec& moment) {
     groundGain={};
     wakeLoss={};
+    const double time=double(ticks++)*dt;
+    wind=weather.sample(position,time);
     if (!propwash) active=phase=nextWake=0;
-    if (!propwash && !groundEffect) return;
     const auto axis=attitude.rotate({0,0,1});
-    const auto transverse=velocity-axis*velocity.dot(axis);
-    const double side2=transverse.dot(transverse);
     std::array<Vec,4> hubs;
     Rotors entry{};
     bool descending=false;
+    // Split effective body drag area between the four hub locations. A
+    // nonuniform gust can then generate torque as well as translation.
+    auto resistance=[](double v,double area) {return -.5*1.225*area*v*std::abs(v);};
     for (int i=0;i<4;++i) {
         hubs[i]=position+attitude.rotate(offsets[i]);
-        if (groundEffect) groundGain[i]=ground(hubs[i],axis,side2);
+        const auto flow=weather.mode==Wind::Mode::Gusts ? weather.sample(hubs[i],time) : wind;
+        const auto local=attitude.inverse(velocity-flow);
+        const Vec part{resistance(local.x,.016/4),resistance(local.y,.022/4),
+                       resistance(local.z,.045/4)};
+        drag=drag+part;
+        moment=moment+offsets[i].cross(part);
+        if (groundEffect) groundGain[i]=ground(hubs[i],axis,sq(local.x)+sq(local.y));
         // Static thrust already includes steady induced flow. Only apply a
         // history correction to rotors moving back into disturbed air.
-        const double axial=velocity.dot(axis)+rates.cross(offsets[i]).z;
+        const double axial=local.z+rates.cross(offsets[i]).z;
         entry[i]=smooth((axial-.4)/2.6);
         descending|=entry[i]>0;
     }
@@ -74,7 +106,7 @@ void Quad::airflow(Rotors& thrust) {
                 const double speed=w.speed[j];
                 if (speed<.1) continue;
                 const double travel=age*.60*speed;
-                const Vec center=w.hubs[j]+w.direction*travel;
+                const Vec center=w.hubs[j]+w.direction*travel+w.drift*age;
                 const double width=r*1.45+.27*travel;
                 const double depth=r*1.25+.28*travel;
                 for (int i=0;i<4;++i) {
@@ -97,6 +129,7 @@ void Quad::airflow(Rotors& thrust) {
         auto& w=wakes[nextWake];
         w.hubs=hubs;
         w.direction=axis;
+        w.drift=wind;
         constexpr double denom=2*1.225*std::numbers::pi*r*r;
         for (int i=0;i<4;++i) w.speed[i]=std::sqrt(thrust[i]/denom);
         nextWake=(nextWake+1)%int(wakes.size());
@@ -106,7 +139,9 @@ void Quad::airflow(Rotors& thrust) {
 
 void DropTest::prepare(Quad& quad) {
     const bool groundEnabled=quad.groundEffect, washEnabled=quad.propwash;
+    const Wind weather=quad.weather;
     quad={};
+    quad.weather=weather;
     quad.groundEffect=groundEnabled;
     quad.propwash=washEnabled;
     quad.position={0,0,-12};

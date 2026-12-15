@@ -43,7 +43,8 @@ struct Session {
         out<<"time_ms,late_steps,trainer,throttle,roll,pitch,yaw,x_m,y_m,height_m,"
              "vx,vy,vz_down,qw,qx,qy,qz,roll_rad_s,pitch_rad_s,yaw_rad_s,"
              "volts,m1,m2,m3,m4,gates,crash,ground_enabled,wake_enabled,"
-             "ground1,ground2,ground3,ground4,wake1,wake2,wake3,wake4,drop_test\n";
+             "ground1,ground2,ground3,ground4,wake1,wake2,wake3,wake4,drop_test,"
+             "wind_mode,wind_toward_deg,wind_seed,wind_x_mps,wind_y_mps,air_speed_mps\n";
         for (auto i=records-std::min(records,history.size());i<records;++i) {
             const auto& [ms,late,s,q]=history[i%history.size()];
             auto vec=[&](Vec v){out<<','<<v.x<<','<<v.y<<','<<v.z;};
@@ -59,7 +60,9 @@ struct Session {
             out<<','<<q.passed<<','<<q.crashed<<','<<q.groundEffect<<','<<q.propwash;
             for (auto v:q.groundGain) out<<','<<v;
             for (auto v:q.wakeLoss) out<<','<<v;
-            out<<','<<screen.dropTest<<'\n';
+            out<<','<<screen.dropTest<<','<<int(q.weather.mode)<<','<<q.weather.heading
+               <<','<<q.weather.seed<<','<<q.wind.x<<','<<q.wind.y
+               <<','<<(q.velocity-q.wind).norm()<<'\n';
         }
         out.close();
         screen.notice=out ? L"Saved flights / flight-"+id+L".csv" : L"Cannot write flight log.";
@@ -76,6 +79,8 @@ struct Session {
         model={};
         model.groundEffect=screen.quad.groundEffect;
         model.propwash=screen.quad.propwash;
+        model.weather=screen.quad.weather;
+        model.wind=model.weather.sample(model.position,0.);
         screen.quad=model;
         screen.elapsed=screen.late=0;
         screen.sticks={};
@@ -145,6 +150,13 @@ struct Session {
             else { screen.running=true; screen.paused=false; screen.notice.clear(); }
         }
         if (!screen.running) {
+            auto& wind=model.weather;
+            if (key==VK_F2) wind.mode=Wind::Mode((int(wind.mode)+1)%3);
+            if (key==VK_OEM_COMMA) wind.heading=(wind.heading+315)%360;
+            if (key==VK_OEM_PERIOD) wind.heading=(wind.heading+45)%360;
+            if (key=='N') wind.seed=wind.seed%999+1;
+            model.wind=wind.sample(model.position,0.);
+            screen.quad=model;
             if (key=='G') screen.quad.groundEffect=model.groundEffect=!model.groundEffect;
             if (key=='P') screen.quad.propwash=model.propwash=!model.propwash;
             if (key=='M' && !screen.radio) screen.assist=!screen.assist;
@@ -182,8 +194,8 @@ struct Session {
             if (screen.elapsed==DropTest::durationMs) {
                 pause();
                 wchar_t result[128];
-                swprintf_s(result,L"Peak wake loss   %.1f%%      /      Final height   %.2f m",
-                           100*peakLoss,-model.position.z-Quad::radius);
+                swprintf_s(result,L"Peak wash   %.1f%%     /     Height   %.2f m     /     Right drift   %+.2f m",
+                           100*peakLoss,-model.position.z-Quad::radius,model.position.y);
                 screen.notice=result;
             }
         }
@@ -280,7 +292,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             std::min(int(size.right-size.left),GetSystemMetrics(SM_CXSCREEN)-60);
         const int height=smoke ? size.bottom-size.top :
             std::min(int(size.bottom-size.top),GetSystemMetrics(SM_CYSCREEN)-100);
-        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field",WS_OVERLAPPEDWINDOW,
+        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field   /   Wind",WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,CW_USEDEFAULT,width,height,nullptr,nullptr,instance,&app);
         if (!window) return 2;
         View view(window,smoke);
@@ -308,6 +320,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             for (unsigned i=0;i<DropTest::durationMs;++i) app.step();
             view.draw(app.screen);
             if (!app.screen.paused || app.peakLoss<=0 || app.model.crashed) return 9;
+            app.press('R');
+            app.press(VK_F2); app.press(VK_F2);
+            app.press(VK_OEM_COMMA); app.press(VK_OEM_PERIOD);
+            app.press('N');
+            app.press('R');
+            if (app.model.weather.mode!=Wind::Mode::Gusts || app.model.weather.seed!=2 ||
+                app.model.weather.heading!=90) return 10;
+            app.press(VK_F6);
+            for (unsigned i=0;i<DropTest::durationMs;++i) app.step();
+            if (app.model.position.y<=0 || app.model.crashed) return 11;
+            view.draw(app.screen,true);
+            app.save("test-output");
+            if (!app.screen.notice.starts_with(L"Saved")) return 12;
             return 0;
         }
         loadMapping(app);

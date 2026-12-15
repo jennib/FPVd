@@ -19,6 +19,7 @@ struct Session {
     std::array<bool,256> held{};
     std::vector<Radio> radios;
     Mapping mapping=defaultMapping;
+    std::filesystem::path rateFile;
     int device=-1;
     std::vector<BYTE> packet;
     bool received{};
@@ -46,7 +47,10 @@ struct Session {
              "vx,vy,vz_down,qw,qx,qy,qz,roll_rad_s,pitch_rad_s,yaw_rad_s,"
              "volts,m1,m2,m3,m4,gates,crash,ground_enabled,wake_enabled,"
              "ground1,ground2,ground3,ground4,wake1,wake2,wake3,wake4,drop_test,"
-             "wind_mode,wind_toward_deg,wind_seed,wind_x_mps,wind_y_mps,air_speed_mps\n";
+             "wind_mode,wind_toward_deg,wind_seed,wind_x_mps,wind_y_mps,air_speed_mps,"
+             "target_roll_rad_s,target_pitch_rad_s,target_yaw_rad_s,"
+             "roll_center_dps,roll_max_dps,roll_expo_pct,pitch_center_dps,pitch_max_dps,"
+             "pitch_expo_pct,yaw_center_dps,yaw_max_dps,yaw_expo_pct\n";
         for (auto i=records-std::min(records,history.size());i<records;++i) {
             const auto& [ms,late,s,q]=history[i%history.size()];
             auto vec=[&](Vec v){out<<','<<v.x<<','<<v.y<<','<<v.z;};
@@ -64,7 +68,10 @@ struct Session {
             for (auto v:q.wakeLoss) out<<','<<v;
             out<<','<<screen.dropTest<<','<<int(q.weather.mode)<<','<<q.weather.heading
                <<','<<q.weather.seed<<','<<q.wind.x<<','<<q.wind.y
-               <<','<<(q.velocity-q.wind).norm()<<'\n';
+               <<','<<(q.velocity-q.wind).norm();
+            vec(q.targetRates);
+            for (const auto& r:q.profile) out<<','<<r.center<<','<<r.maximum<<','<<r.expo;
+            out<<'\n';
         }
         out.close();
         screen.notice=out ? L"Saved flights / flight-"+id+L".csv" : L"Cannot write flight log.";
@@ -74,15 +81,69 @@ struct Session {
         const bool live=screen.running && !screen.paused && !screen.quad.crashed && !screen.muted;
         return {screen.quad.motors,screen.quad.wakeLoss,live ? screen.volume*.01 : 0.};
     }
+    void loadRates() {
+        std::ifstream file(rateFile);
+        std::error_code ec;
+        if (!file && !std::filesystem::exists(rateFile,ec) && !ec) return;
+        RateProfile profile{};
+        for (auto& rate:profile) {
+            if (!(file>>rate.center>>rate.maximum>>rate.expo) || !rate.valid()) {
+                screen.notice=L"Cannot read rates.txt. Using current rates.";
+                return;
+            }
+        }
+        file>>std::ws;
+        if (!file.eof() || file.bad()) {
+            screen.notice=L"Unexpected data in rates.txt. Using current rates.";
+            return;
+        }
+        screen.quad.profile=model.profile=profile;
+    }
+    bool storeRates() const {
+        if (rateFile.empty()) return false;
+        auto temp=rateFile;
+        temp+=L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        std::ofstream file(temp);
+        if (!file) return false;
+        for (const auto& r:screen.editor.draft)
+            file<<r.center<<' '<<r.maximum<<' '<<r.expo<<'\n';
+        file.close();
+        if (file && MoveFileEx(temp.c_str(),rateFile.c_str(),MOVEFILE_REPLACE_EXISTING)) return true;
+        DeleteFile(temp.c_str());
+        return false;
+    }
+    void editRates(unsigned key) {
+        auto& e=screen.editor;
+        if (key==VK_ESCAPE || key==VK_F4) { e={}; return; }
+        if (key==VK_RETURN) {
+            if (!storeRates()) { e.error=L"Cannot save rates.txt. Check folder access."; return; }
+            screen.quad.profile=model.profile=e.draft;
+            screen.notice=L"Acro rates saved. "+std::wstring(screen.assist ?
+                L"Press M to switch to Acro." : L"Space to start.");
+            e={};
+            return;
+        }
+        if (key==VK_TAB) e.axis=(e.axis+1)%3;
+        if (key==VK_UP || key==VK_DOWN) e.field=(e.field+(key==VK_UP ? 2 : 1))%3;
+        if (key==VK_BACK) e.draft={};
+        if (key!=VK_LEFT && key!=VK_RIGHT) return;
+        auto& r=e.draft[e.axis];
+        const int step=(key==VK_LEFT ? -1 : 1)*(held[VK_SHIFT] ? 10 : 1);
+        if (e.field==0) r.center=std::clamp(r.center+10*step,0,r.maximum);
+        if (e.field==1) r.maximum=std::clamp(r.maximum+10*step,r.center,2000);
+        if (e.field==2) r.expo=std::clamp(r.expo+step,0,100);
+    }
     void reset() {
         held={};
         manual=0;
         records=0;
         peakLoss=0;
         screen.dropTest=false;
+        screen.editor={};
         screen.running=screen.paused=screen.help=false;
         screen.notice.clear();
         model={};
+        model.profile=screen.quad.profile;
         model.groundEffect=screen.quad.groundEffect;
         model.propwash=screen.quad.propwash;
         model.weather=screen.quad.weather;
@@ -127,6 +188,11 @@ struct Session {
     }
     void press(unsigned key) {
         if (key>=held.size()) return;
+        if (screen.editor.open) {
+            if (key==VK_SHIFT) held[key]=true;
+            editRates(key);
+            return;
+        }
         held[key]=true;
         if (key=='R') { reset(); return; }
         if (key=='V' || key==VK_PRIOR || key==VK_NEXT) {
@@ -149,6 +215,12 @@ struct Session {
         }
         if (key==VK_F1) { pause(); screen.help=!screen.help; return; }
         if (screen.help || screen.quad.crashed) return;
+        if (key==VK_F4 && !screen.running) {
+            held={};
+            screen.editor.open=true;
+            screen.editor.draft=model.profile;
+            return;
+        }
         if (key==VK_F6 && !screen.running) {
             reset();
             DropTest::prepare(model);
@@ -264,14 +336,28 @@ LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM w,LPARAM l) {
     }
     if (!app) return DefWindowProc(window,msg,w,l);
     if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
-    if (msg==WM_KEYDOWN && w==VK_ESCAPE) { DestroyWindow(window); return 0; }
+    if (msg==WM_KEYDOWN && w==VK_ESCAPE && !app->screen.editor.open) {
+        if (!(l & (1LL<<30))) DestroyWindow(window);
+        return 0;
+    }
     {
         std::lock_guard guard(app->lock);
         switch (msg) {
             case WM_KILLFOCUS: app->pause(); return 0;
             case WM_INPUT_DEVICE_CHANGE: app->scan(); return 0;
             case WM_INPUT: app->receive(reinterpret_cast<HRAWINPUT>(l)); break;
-            case WM_KEYDOWN: if (!(l & (1LL<<30))) app->press(unsigned(w)); return 0;
+            case WM_LBUTTONDOWN: {
+                RECT area{};
+                GetClientRect(window,&area);
+                const auto key=app->screen.editor.click(short(LOWORD(l)),short(HIWORD(l)),
+                                                        area.right,area.bottom);
+                if (key) app->editRates(key);
+                return 0;
+            }
+            case WM_KEYDOWN:
+                if (!(l & (1LL<<30)) || (app->screen.editor.open && (w==VK_LEFT || w==VK_RIGHT)))
+                    app->press(unsigned(w));
+                return 0;
             case WM_KEYUP: if (w<256) app->held[w]=false; return 0;
             case WM_ERASEBKGND: return 1;
         }
@@ -282,7 +368,8 @@ LRESULT CALLBACK handle(HWND window,UINT msg,WPARAM w,LPARAM l) {
 void loadMapping(Session& app) {
     wchar_t exe[MAX_PATH]{};
     if (GetModuleFileName(nullptr,exe,MAX_PATH)>=MAX_PATH) return;
-    std::ifstream file(std::filesystem::path(exe).parent_path()/L"radio.txt");
+    app.rateFile=std::filesystem::path(exe).parent_path()/L"rates.txt";
+    std::ifstream file(app.rateFile.parent_path()/L"radio.txt");
     if (!file) return;
     bool seen[9]{};
     for (int& channel : app.mapping) {
@@ -315,7 +402,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             std::min(int(size.right-size.left),GetSystemMetrics(SM_CXSCREEN)-60);
         const int height=smoke ? size.bottom-size.top :
             std::min(int(size.bottom-size.top),GetSystemMetrics(SM_CYSCREEN)-100);
-        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field   /   Audio",WS_OVERLAPPEDWINDOW,
+        HWND window=CreateWindow(cls.lpszClassName,L"FPVd   /   South Field   /   Rates",WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,CW_USEDEFAULT,width,height,nullptr,nullptr,instance,&app);
         if (!window) return 2;
         View view(window,smoke);
@@ -367,10 +454,51 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int show) {
             view.draw(app.screen,true);
             app.save("test-output");
             if (!app.screen.notice.starts_with(L"Saved")) return 12;
+            app.press(VK_F4);
+            if (app.screen.editor.open) return 20;
+            app.press('R');
+            app.rateFile=L"test-output/rates-smoke.txt";
+            app.press(VK_F4);
+            app.press(VK_SPACE);
+            if (!app.screen.editor.open || app.screen.running) return 21;
+            app.press(VK_DOWN); app.press(VK_RIGHT);
+            SendMessage(window,WM_KEYDOWN,VK_ESCAPE,0);
+            if (app.screen.editor.open || app.model.profile!=RateProfile{}) return 22;
+            app.press('M');
+            app.press(VK_F4); app.press(VK_DOWN);
+            app.press(VK_SHIFT); app.press(VK_RIGHT); app.press(VK_DOWN);
+            for (int i=0;i<5;++i) app.press(VK_RIGHT);
+            SendMessage(window,WM_KEYUP,VK_SHIFT,0);
+            view.draw(app.screen,true);
+            // Exercise the same controls using client-space mouse events.
+            SendMessage(window,WM_LBUTTONDOWN,0,MAKELPARAM(379,189));
+            SendMessage(window,WM_LBUTTONDOWN,0,MAKELPARAM(564,406));
+            SendMessage(window,WM_LBUTTONDOWN,0,MAKELPARAM(993,596));
+            const RateProfile custom{ActualRate{70,770,50},ActualRate{70,670,1},ActualRate{}};
+            if (app.screen.editor.open || app.model.profile!=custom) return 23;
+            app.press('R');
+            if (app.model.profile!=custom) return 24;
+            app.model.profile={};
+            app.loadRates();
+            if (app.model.profile!=custom) return 25;
+            app.press(VK_SPACE); app.press(VK_RIGHT);
+            for (int i=0;i<20;++i) app.step();
+            if (app.model.targetRates.x<=0 || app.model.targetRates.y!=0) return 26;
+            app.save("test-output");
+            app.press('R');
+            std::ofstream(app.rateFile)<<"10 20 0\n20 10 0\n70 670 0\n";
+            app.loadRates();
+            if (app.model.profile!=custom || app.screen.notice.empty()) return 27;
+            app.press(VK_F4); app.press(VK_BACK); app.press(VK_RETURN);
+            if (app.model.profile!=RateProfile{}) return 28;
+            app.press(VK_F4); app.press(VK_TAB);
+            if (app.screen.editor.axis!=1) return 29;
+            if (app.screen.editor.click(650,610,1100,800)!=VK_ESCAPE) return 30;
             return 0;
         }
         loadMapping(app);
         app.scan();
+        app.loadRates();
         if (!registerRadios(window)) app.screen.notice=L"USB unavailable. Using keyboard.";
         ShowWindow(window,show);
         std::jthread sound([&](std::stop_token stop) {app.audio.run(stop);});

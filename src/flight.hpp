@@ -43,6 +43,15 @@ using Mapping = std::array<int,4>; // one-based signed HID axis numbers
 inline constexpr Mapping defaultMapping{3,1,2,6};
 Sticks mapInput(const Axes& values, const Mapping& mapping);
 
+// Betaflight Actual Rates, in displayed units (degrees/s and percent).
+struct ActualRate {
+    int center=70, maximum=670, expo=0;
+    bool operator==(const ActualRate&) const = default;
+    bool valid() const;
+    double degrees(double stick) const;
+};
+using RateProfile=std::array<ActualRate,3>; // roll, pitch, yaw
+
 using Rotors = std::array<double,4>;
 struct Wind {
     enum class Mode { Calm, Steady, Gusts };
@@ -62,6 +71,8 @@ struct FlightState {
     static constexpr double peakThrust = 11.5; // per motor at full voltage
     static constexpr double hover = mass*gravity/(4*peakThrust);
     Vec position{0,0,-radius}, velocity{}, rates{};
+    RateProfile profile{};
+    Vec targetRates{}; // controller request, rad/s before mixing
     Wind weather{};
     Vec wind{}; // World-space air velocity at the last force evaluation.
     Attitude attitude;

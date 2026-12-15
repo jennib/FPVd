@@ -5,8 +5,17 @@
 #include <string>
 
 namespace fpvd {
+struct RateEditor {
+    bool open{};
+    int axis{},field{};
+    RateProfile draft{};
+    std::wstring error;
+    // Returns the matching keyboard command for adjustments and actions.
+    unsigned click(int px,int py,int width,int height);
+};
 struct Screen {
     FlightState quad;
+    RateEditor editor;
     bool running{}, paused{}, assist=true, help{}, radio{}, diagnostics{};
     bool dropTest{};
     bool muted{}, soundReady{};

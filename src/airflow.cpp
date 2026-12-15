@@ -140,7 +140,9 @@ void Quad::airflow(Rotors& thrust, Vec& drag, Vec& moment) {
 void DropTest::prepare(Quad& quad) {
     const bool groundEnabled=quad.groundEffect, washEnabled=quad.propwash;
     const Wind weather=quad.weather;
+    const auto profile=quad.profile;
     quad={};
+    quad.profile=profile;
     quad.weather=weather;
     quad.groundEffect=groundEnabled;
     quad.propwash=washEnabled;

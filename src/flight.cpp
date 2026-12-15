@@ -1,6 +1,7 @@
 #include "flight.hpp"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace fpvd {
 namespace {
@@ -97,6 +98,20 @@ Sticks mapInput(const Axes& values, const Mapping& mapping) {
     return {(channel(0)+1)*.5,channel(1),channel(2),channel(3),false};
 }
 
+bool ActualRate::valid() const {
+    return center>=0 && center<=maximum && maximum<=2000 &&
+           center%10==0 && maximum%10==0 && expo>=0 && expo<=100;
+}
+
+double ActualRate::degrees(double stick) const {
+    // Actual Rates (Betaflight 4.5.2). The nonlinear part blends a
+    // quadratic and a sixth power of the absolute stick deflection.
+    const double u=std::clamp(stick,-1.,1.);
+    const double a=std::abs(u);
+    const double shape=1.+.01*expo*(square(square(a))-1.);
+    return u*(center+(maximum-center)*a*shape);
+}
+
 void Quad::step(Sticks s) {
     if (crashed) return;
     // Provisional 5-inch X frame. Keep the controller independent of the
@@ -105,20 +120,22 @@ void Quad::step(Sticks s) {
     constexpr double yawArm=.016;
     const Vec local=attitude.inverse(velocity);
     const Vec down=attitude.inverse({0,0,1});
-    Vec target{s.roll*10.,s.pitch*10.,s.yaw*6.};
     double throttle=clamp(s.throttle,0.,1.);
     if (s.assist) {
         // Keyboard trainer commands horizontal velocity in heading axes.
         const double roll=clamp((s.roll*12.-local.y)*.115,-.50,.50);
         const double pitch=clamp((s.pitch*12.+local.x)*.115,-.50,.50);
-        target.x=6*(roll-std::atan2(down.y,down.z));
-        target.y=6*(pitch+std::asin(clamp(down.x,-1.,1.)));
-        target.z=s.yaw*1.65;
+        targetRates.x=6*(roll-std::atan2(down.y,down.z));
+        targetRates.y=6*(pitch+std::asin(clamp(down.x,-1.,1.)));
+        targetRates.z=s.yaw*1.65;
         const auto climb=(throttle-.5)*7.;
         throttle=hover*(1.+.40*(climb+velocity.z))/std::max(.65,down.z);
         if (grounded && climb<=0) throttle=0;
+    } else {
+        targetRates=Vec{profile[0].degrees(s.roll),profile[1].degrees(s.pitch),
+                        profile[2].degrees(s.yaw)}*(std::numbers::pi/180.);
     }
-    const Vec error=target-rates;
+    const Vec error=targetRates-rates;
     const double roll=inertia.x*45*error.x/(4*arm);
     const double pitch=inertia.y*45*error.y/(4*arm);
     const double yaw=inertia.z*25*error.z/(4*yawArm);

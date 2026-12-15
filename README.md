@@ -26,6 +26,7 @@ leaves you free to fly. **R** puts you back on the launch pad.
 | V | Mute or unmute the motors |
 | Page Up / Page Down | Unmute and adjust motor volume in 10% steps |
 | F1 / F3 | Pause for help / toggle live inputs, rates, motors and scheduling |
+| F4 | At the start screen, edit Acro rates and expo |
 | F5 | Pause and save up to 60 seconds of telemetry, including after a crash |
 | G / P | At the start screen, toggle ground effect / propwash independently |
 | F2 | At the start screen, cycle through calm, steady wind and gusts |
@@ -37,6 +38,40 @@ leaves you free to fly. **R** puts you back on the launch pad.
 Trainer commands velocity and actively brakes. Acro commands body rates,
 with no automatic leveling or altitude hold. Start Acro at zero throttle.
 The native mixer can raise collective to maintain attitude control.
+
+### Acro rates
+
+Press **F4** before starting. **Tab** cycles through roll, pitch and yaw.
+Use **Up / Down** to select a field and **Left / Right** to adjust it.
+Hold **Shift** for ten times the step size. You can also click the axis
+tabs, adjustment arrows and footer controls. **Enter** saves all three axes,
+**Esc** cancels and **Backspace** previews the defaults for all axes.
+On keyboard, press **M** to switch from Trainer to Acro before starting.
+Radio input uses Acro automatically.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| Center sensitivity | 70 °/s | Slope of the curve around center stick |
+| Max rate | 670 °/s | Requested rotation at full stick |
+| Expo | 0% | Higher values soften the midrange while keeping the endpoints |
+
+This uses the [Actual Rates curve](https://github.com/betaflight/betaflight/blob/4.5.2/src/main/fc/rc.c#L192-L201)
+and [defaults](https://github.com/betaflight/betaflight/blob/4.5.2/src/main/fc/controlrate_profile.c#L38-L54)
+from Betaflight 4.5.2. It replaces the original linear Acro response.
+Trainer is unchanged. FPVd still uses its native controller and mixer.
+
+The graph shows the saved curve in gray and your changes in mint. The
+gold marker follows the selected radio axis. With keyboard input it shows
+a half-stick example. At half stick the defaults request 185 °/s. Increasing
+expo to 50% drops this to about 115 °/s. Keyboard Acro keys use fixed
+22% roll and pitch and 32% yaw, so use a radio to try the entire curve.
+In flight **F3** shows both requested and measured roll, pitch and yaw.
+
+Settings are stored in `rates.txt` beside the flight executable. Each row
+contains center sensitivity, max rate and expo as three integers, in roll,
+pitch and yaw order. Rates range from 0 to 2000 in steps of 10, with center
+at or below max. Expo ranges from 0 to 100. A zero maximum disables
+rotation commands on that axis. Invalid files are ignored as a whole.
 
 ### Motor sound
 
@@ -126,7 +161,9 @@ resets the run. This is strictly simulator input.
   view. Late steps count scheduler starts at least 1 ms behind the target.
   Wind modes 0, 1 and 2 mean calm, steady and gusts. The CSV includes
   heading, gust seed, forward and right wind components in launch axes,
-  and airspeed in meters per second.
+  and airspeed in meters per second. The last twelve columns record the
+  three controller targets in radians per second and the nine Acro
+  settings. Trainer uses its own targets regardless of the saved profile.
 - For a reproducible check, run the following from the project directory.
   A scripted Trainer pilot uses the same dynamics and course as the
   interactive window. This is a regression check, not measured flight data.

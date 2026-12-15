@@ -224,9 +224,35 @@ struct View::Impl {
     void saveFrame();
 };
 
+namespace {
+float hudScale(int width,int height) {
+    return std::min(width/1100.f,height/640.f);
+}
+}
+
+unsigned RateEditor::click(int px,int py,int width,int height) {
+    if (!open || width<=0 || height<=0) return 0;
+    const float k=hudScale(width,height);
+    const float dx=(px-width*.5f)/k,dy=(py-height*.5f)/k;
+    for (int i=0;i<3;++i) {
+        if (dy>=-172 && dy<=-132 && std::abs(dx+362-i*130.f)<=60) axis=i;
+        if (dx>=-422 && dx<=-42 && std::abs(dy+83-i*62.f)<=27) {
+            field=i;
+            if (std::abs(dx+204)<=23) return VK_LEFT;
+            if (std::abs(dx+68)<=23) return VK_RIGHT;
+        }
+    }
+    if (dy>=187 && dy<=233) {
+        if (dx>=211 && dx<=418) return VK_RETURN;
+        if (error.empty() && dx>=34 && dx<=166) return VK_ESCAPE;
+        if (error.empty() && dx>=-422 && dx<=-186) return VK_BACK;
+    }
+    return 0;
+}
+
 void View::Impl::hud(const Screen& s) {
     const FlightState& q=s.quad;
-    const float k=std::min(width/1100.f,height/640.f);
+    const float k=hudScale(width,height);
     const float w=width/k,h=height/k,x=w/2,y=h/2;
     static constexpr unsigned navy=0x101f2c,white=0xffffff,mint=0x61f6cf,gold=0xffc36c;
     overlay->BeginDraw();
@@ -243,6 +269,89 @@ void View::Impl::hud(const Screen& s) {
             D2D1::RectF(cx-520,cy-23,cx+520,cy+23),brush.Get());
     };
     wchar_t line[160];
+    if (s.editor.open) {
+        const auto& e=s.editor;
+        const auto& rate=e.draft[e.axis];
+        const auto& saved=q.profile[e.axis];
+        constexpr unsigned dim=0xa7bdce,grid=0x344c60;
+        rect(0,0,w,h,0x051421,.55f);
+        rect(x-460,y-254,x+460,y+254,navy,.98f);
+        rect(x-460,y-254,x-455,y+254,mint,1);
+        text(x-308,y-215,L"Acro  /  Actual Rates",white,2);
+        text(x+286,y-214,s.assist ? L"TRAINER    /    M for Acro after saving" :
+             L"ACRO    /    NATIVE CONTROLLER",s.assist ? gold : mint,0);
+        const wchar_t* names[]{L"ROLL",L"PITCH",L"YAW"};
+        for (int i=0;i<3;++i) {
+            const float cx=x-362+i*130.f;
+            rect(cx-60,y-172,cx+60,y-132,i==e.axis ? mint : grid,1);
+            text(cx,y-152,names[i],i==e.axis ? navy : white);
+        }
+        const wchar_t* labels[]{L"Center sensitivity",L"Max rate",L"Expo"};
+        const int values[]{rate.center,rate.maximum,rate.expo};
+        for (int i=0;i<3;++i) {
+            const float cy=y-83+i*62.f;
+            const bool active=i==e.field;
+            rect(x-422,cy-27,x-42,cy+27,active ? 0x234556 : 0x192e3f,1);
+            if (active) rect(x-422,cy-27,x-418,cy+27,mint,1);
+            text(x-318,cy,labels[i],active ? mint : white);
+            swprintf_s(line,L"%d%s",values[i],i==2 ? L"%" : L" °/s");
+            text(x-136,cy,line);
+            text(x-204,cy,L"‹",active ? mint : dim,2);
+            text(x-68,cy,L"›",active ? mint : dim,2);
+        }
+        text(x-232,y+108,L"Tab   Axis       ↑ ↓   Field       ← →   Adjust",white,0);
+        text(x-232,y+138,L"Hold Shift for 10× steps",dim,0);
+
+        // One scale for both curves keeps the comparison meaningful as max changes.
+        const int ceiling=std::max(100,((std::max(rate.maximum,saved.maximum)+99)/100)*100);
+        const float l=x+53,r=x+411,t=y-111,b=y+85;
+        text(x+118,y-152,L"Stick travel",white);
+        text(x+270,y-152,L"Saved",dim,0);
+        text(x+371,y-152,L"Preview",mint);
+        auto point=[&](double u,double dps) {
+            return D2D1::Point2F(l+float(u)*(r-l),b-float(dps/ceiling)*(b-t));
+        };
+        auto draw=[&](D2D1_POINT_2F p,D2D1_POINT_2F end,unsigned color,float weight) {
+            brush->SetColor(D2D1::ColorF(color));
+            overlay->DrawLine(p,end,brush.Get(),weight);
+        };
+        for (int i=0;i<=4;++i) {
+            const float cx=l+(r-l)*i*.25f,cy=b-(b-t)*i*.25f;
+            draw({cx,t},{cx,b},grid,1);
+            draw({l,cy},{r,cy},grid,1);
+            text(cx,b+20,std::to_wstring(25*i)+L"%",dim,0);
+            if (i%2==0) text(l-35,cy,std::to_wstring(ceiling*i/4),dim,0);
+        }
+        auto curve=[&](const ActualRate& profile,unsigned color,bool dashed) {
+            auto previous=point(0,0);
+            for (int i=1;i<=160;++i) {
+                const double u=i/160.;
+                const auto p=point(u,profile.degrees(u));
+                if (!dashed || i%6<3) draw(previous,p,color,dashed ? 2.f : 3.f);
+                previous=p;
+            }
+        };
+        curve(saved,dim,true);
+        curve(rate,mint,false);
+        const double sticks[]{s.sticks.roll,s.sticks.pitch,s.sticks.yaw};
+        const double u=s.radio ? sticks[e.axis] : .5;
+        const double request=rate.degrees(u);
+        const auto p=point(std::abs(u),std::abs(request));
+        draw({p.x,b},p,gold,1.5f);
+        brush->SetColor(D2D1::ColorF(gold));
+        overlay->FillEllipse(D2D1::Ellipse(p,5,5),brush.Get());
+        swprintf_s(line,L"%s   %.0f%%     /     %.1f °/s",s.radio ? L"Radio" : L"Half stick",u*100,request);
+        text(x+229,y+138,line,gold);
+        rect(x-422,y+168,x+418,y+169,grid,1);
+        if (e.error.empty()) {
+            text(x-304,y+210,L"Backspace   Reset all axes",dim,0);
+            text(x+100,y+210,L"Esc   Cancel");
+        } else text(x-178,y+210,e.error,gold);
+        rect(x+211,y+187,x+418,y+233,mint,1);
+        text(x+314,y+210,L"Enter    Save rates",navy);
+        check(overlay->EndDraw());
+        return;
+    }
     rect(20,20,295,66);
     rect(20,20,25,66,mint,1);
     text(71,43,L"FPVd",white,2);
@@ -306,7 +415,7 @@ void View::Impl::hud(const Screen& s) {
              s.soundReady && !s.muted ? white : gold,0);
     }
     if (s.diagnostics && !s.help) {
-        rect(20,80,325,372);
+        rect(20,80,325,400);
         text(172,102,L"FLIGHT DATA     /     F5   SAVE",mint);
         const auto& u=s.sticks;
         swprintf_s(line,L"T %.2f     R %+.2f    P %+.2f    Y %+.2f",u.throttle,u.roll,u.pitch,u.yaw);
@@ -334,6 +443,10 @@ void View::Impl::hud(const Screen& s) {
         swprintf_s(line,L"Air   %.1f m/s     /     Pattern   %u",
                    (q.velocity-q.wind).norm(),q.weather.seed);
         text(172,350,line,white,0);
+        swprintf_s(line,L"Target    %+ld    %+ld    %+ld  °/s",
+                   std::lround(q.targetRates.x*57.29578),std::lround(q.targetRates.y*57.29578),
+                   std::lround(q.targetRates.z*57.29578));
+        text(172,379,line,gold,0);
     }
     if (!s.running || s.paused || q.crashed || s.help) {
         const auto top=s.help ? y-202 : h-256;
@@ -344,7 +457,7 @@ void View::Impl::hud(const Screen& s) {
             text(x,top+32,L"Flight controls",white,2);
             text(x,top+72,L"W / S   Climb or descend       A / D   Yaw       Arrows   Pitch and roll");
             text(x,top+104,L"Space   Start or pause      R   Reset      F1   Close help");
-            text(x,top+136,L"While stopped      M   Trainer or Acro      Tab   Input device");
+            text(x,top+136,L"Before flight     M   Mode     Tab   Device     F4   Acro rates");
             text(x,top+168,L"Acro keyboard      W / S   Adjust throttle      H   Hover preset");
             text(x,top+200,L"[  ]   Camera tilt      -  +   Field of view      Esc   Exit");
             text(x,top+232,s.device,mint);
@@ -363,7 +476,7 @@ void View::Impl::hud(const Screen& s) {
                  L"W / S   Adjust throttle       A / D   Yaw       Arrows   Pitch and roll")
                  : s.notice,mint);
             text(x,top+102,s.running ? L"F3   Flight data        F5   Save telemetry        F1   Help" :
-                L"R   Reset        M   Mode        Tab   Device        F3   Data        F5   Save",white,0);
+                L"R   Reset      M   Mode      Tab   Device      F3   Data      F4   Acro rates",white,0);
             text(x,top+134,std::wstring(s.running ? L"" : L"G   ")+L"Ground effect  "+
                 (q.groundEffect ? L"ON" : L"OFF")+(s.running ? L"       " : L"       P   ")+
                 L"Propwash  "+(q.propwash ? L"ON" : L"OFF")+
